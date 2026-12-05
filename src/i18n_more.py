@@ -2058,3 +2058,12 @@ ROWS += [
      'Windows are no longer taller than the screen: on 1366×768 screens "Crop cover to square" (and others) went off the bottom and you had to minimize to reach the save button. Now they fit automatically.',
      'Окна больше не выше экрана: на экранах 1366×768 окно «Обрезать обложку до квадрата» (и другие) выходило за нижний край, и приходилось сворачивать, чтобы добраться до кнопки сохранения. Теперь они подстраиваются сами.'),
 ]
+
+ROWS += [
+    ('«Buscar actualizaciones» ya no falla con «GitHub respondió 403»: ese error es el límite de consultas de GitHub (60 por hora por conexión, compartido con toda la red). Ahora, si pasa, la versión nueva se busca en la página web normal de GitHub, que no tiene ese límite, y se descarga igual.',
+     '"Check for updates" no longer fails with "GitHub responded 403": that error is GitHub\'s request limit (60 per hour per connection, shared with the whole network). Now, if it happens, the new version is looked up on GitHub\'s normal web page, which has no such limit, and downloaded anyway.',
+     '«Проверить обновления» больше не падает с «GitHub ответил 403»: это лимит запросов GitHub (60 в час на подключение, общий для всей сети). Теперь в этом случае новая версия ищется на обычной веб-странице GitHub, где такого лимита нет, и всё равно скачивается.'),
+    ('GitHub limitó las consultas por un rato (error %s). Prueba de nuevo en una hora.',
+     'GitHub limited requests for a while (error %s). Try again in an hour.',
+     'GitHub временно ограничил запросы (ошибка %s). Попробуйте снова через час.'),
+]

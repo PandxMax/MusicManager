@@ -75,7 +75,7 @@ KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
 THUMB, COVER = 96, 200
 THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
-APP_VERSION = "2.54"
+APP_VERSION = "2.55"
 
 
 class TMenu(QMenu):
@@ -1000,9 +1000,33 @@ class UpdateCheckWorker(QThread):
                     "digest": (asset.get("digest") or "") if asset else ""}
         except urllib.error.HTTPError as e:
             info = {"ok": e.code == 404, "none": e.code == 404, "error": f"GitHub respondió {e.code}"}
+            if e.code in (403, 429):
+                # 403/429 = límite de consultas de la API de GitHub (60 por hora por conexión, compartido con otros
+                # programas o con toda la red de la casa/universidad). La página web normal no tiene ese límite.
+                info = self.from_web() or {"ok": False, "error": T("GitHub limitó las consultas por un rato (error "
+                                                                  f"{e.code}). Prueba de nuevo en una hora.")}
         except Exception as e:
             info = {"ok": False, "error": str(getattr(e, "reason", e))}
         self.result.emit(info)
+
+    @staticmethod
+    def from_web():
+        """Sin la API: github.com/…/releases/latest redirige a …/releases/tag/vX.YY, y el zip está siempre en
+        …/releases/latest/download/MusicManager-Windows.zip."""
+        try:
+            req = urllib.request.Request(f"https://github.com/{REPO}/releases/latest", method="HEAD",
+                                         headers={"User-Agent": f"MusicManager/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                final = r.geturl()
+            m = re.search(r"/releases/tag/([^/?#]+)", final)
+            if not m:
+                return None
+            tag = urllib.parse.unquote(m.group(1))
+            return {"ok": True, "tag": tag, "page": final, "notes": "",
+                    "url": f"https://github.com/{REPO}/releases/download/{urllib.parse.quote(tag)}/MusicManager-Windows.zip",
+                    "size": 0, "digest": ""}
+        except Exception:
+            return None
 
 
 class UpdateDownloadWorker(QThread):
@@ -1152,7 +1176,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = "MusicManager/2.54 (https://github.com/PandxMax/MusicManager)"
+    UA = "MusicManager/2.55 (https://github.com/PandxMax/MusicManager)"
 
     def __init__(self, groups, side):
         super().__init__()

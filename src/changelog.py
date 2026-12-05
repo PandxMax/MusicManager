@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.55', [
+        '«Buscar actualizaciones» ya no falla con «GitHub respondió 403»: ese error es el límite de consultas de GitHub (60 por hora por conexión, compartido con toda la red). Ahora, si pasa, la versión nueva se busca en la página web normal de GitHub, que no tiene ese límite, y se descarga igual.',
+    ]),
     ('2.54', [
         'Al poner una canción (o al pasar sola a la siguiente) la lista ya no se desplaza: te quedas donde estabas mirando.',
         'Las ventanas ya no son más altas que la pantalla: en pantallas de 1366×768 la de «Recortar portada en cuadrado» (y otras) se salía por abajo y había que minimizar para llegar al botón de guardar. Ahora se ajustan solas.',

@@ -1420,6 +1420,26 @@ try:
 except Exception:
     print("FALLO scroll/recortar", ascii(traceback.format_exc()), flush=True)
 
+# ---------------- actualizaciones: si la API de GitHub responde 403 (límite) se usa la página web
+try:
+    import urllib.request as _ur, urllib.error as _ue
+    _orig = _ur.urlopen
+    def _fake(req, *a, **k):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "api.github.com" in url:
+            raise _ue.HTTPError(url, 403, "rate limit", {}, None)
+        return _orig(req, *a, **k)
+    mm.urllib.request.urlopen = _fake
+    got = []
+    wk = mm.UpdateCheckWorker()
+    wk.result.connect(got.append)
+    wk.run()
+    mm.urllib.request.urlopen = _orig
+    print("actualizar con 403:", ascii(got[0] if got else None)[:300], flush=True)
+    assert got and got[0].get("ok") and got[0].get("tag", "").startswith("v") and got[0].get("url", "").endswith(".zip")
+except Exception:
+    print("FALLO actualizar403", ascii(traceback.format_exc()), flush=True)
+
 # ---------------- «Unir carpeta de artistas con la biblioteca por géneros»
 try:
     import merge_folders, imageio_ffmpeg, subprocess as _sp
