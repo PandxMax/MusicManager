@@ -4,7 +4,7 @@ Se muestra la imagen con un recuadro cuadrado que se puede mover (arrastrando) y
 from PyQt6.QtCore import Qt, QRectF, QPointF, QByteArray, QBuffer, QIODevice, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap, QPainter, QColor, QPen, QPainterPath, QPalette
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QCheckBox, QWidget,
-                             QSizePolicy)
+                             QSizePolicy, QApplication)
 from i18n import tr as T
 
 HANDLE = 12
@@ -43,7 +43,7 @@ class CropView(QWidget):
         self.pm = QPixmap.fromImage(img)
         self.sel = list(centered_square(img.width(), img.height()))   # x, y, lado (en píxeles de la imagen)
         self.drag = None
-        self.setMinimumSize(420, 420)
+        self.setMinimumSize(240, 240)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -179,7 +179,9 @@ class CropDialog(QDialog):
     def __init__(self, parent, data, side, name="", remaining=0):
         super().__init__(parent)
         self.setWindowTitle(T("Recortar portada en cuadrado"))
-        self.resize(640, 760)
+        scr = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+        ag = scr.availableGeometry()
+        self.resize(min(640, ag.width() - 40), min(760, ag.height() - 60))   # en pantallas de 768 px no cabía
         self.img = QImage.fromData(data)
         self.result_bytes, self.apply_all, self.cancel_all = None, False, False
         v = QVBoxLayout(self)

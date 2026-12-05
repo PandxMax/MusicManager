@@ -75,7 +75,7 @@ KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
 THUMB, COVER = 96, 200
 THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
-APP_VERSION = "2.53"
+APP_VERSION = "2.54"
 
 
 class TMenu(QMenu):
@@ -1152,7 +1152,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = "MusicManager/2.53 (https://github.com/PandxMax/MusicManager)"
+    UA = "MusicManager/2.54 (https://github.com/PandxMax/MusicManager)"
 
     def __init__(self, groups, side):
         super().__init__()
@@ -5520,10 +5520,24 @@ class Main(QMainWindow):
                 and not self.mobile.isVisible() and int(self.cfg.value("auto_expand", 1) or 0)):
             self.mobile.open_panel()
 
+    def keep_list_scroll(self):
+        """Al poner una canción la lista no debe moverse: se recuerda dónde estaba y se devuelve ahí después de marcar
+        la canción que suena (en vista de iconos marcarla podía recolocar las tarjetas y saltar de sitio)."""
+        vs, hs = self.list.verticalScrollBar(), self.list.horizontalScrollBar()
+        pos = (vs.value(), hs.value())
+
+        def back():
+            if (vs.value(), hs.value()) != pos:
+                vs.setValue(pos[0])
+                hs.setValue(pos[1])
+        QTimer.singleShot(0, back)
+        QTimer.singleShot(120, back)
+
     def play_file(self, path):
         if self.player is None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
             return
+        self.keep_list_scroll()
         self.playing_path = path
         self.player.setSource(QUrl.fromLocalFile(path))
         self.player.play()
@@ -6084,8 +6098,7 @@ class Main(QMainWindow):
             if r is None:
                 return
             it = self.list.item(r)
-            self.list.scrollToItem(it)
-            self.play_item(it, user=False)
+            self.play_item(it, user=False)   # sin desplazar la lista: te quedas donde estabas mirando
 
     def on_vol(self, x):
         if self.player is None:
@@ -9874,6 +9887,31 @@ class DialogPolish(QObject):
             lay.insertWidget(0, head)
 
 
+class FitDialogs(QObject):
+    """Ninguna ventana de diálogo más grande que la pantalla: en portátiles de 1366×768 algunas medían más de alto que
+    la pantalla y los botones de abajo («Guardar», «Recortar y poner»…) quedaban fuera."""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.Show and isinstance(obj, QDialog) and obj.isWindow():
+            try:
+                scr = obj.screen() or QApplication.primaryScreen()
+                ag = scr.availableGeometry()
+                fr = obj.frameGeometry()
+                extra_w, extra_h = fr.width() - obj.width(), fr.height() - obj.height()
+                w = min(obj.width(), ag.width() - extra_w - 8)
+                h = min(obj.height(), ag.height() - extra_h - 8)
+                if (w, h) != (obj.width(), obj.height()):
+                    obj.resize(max(w, 200), max(h, 150))
+                g = obj.frameGeometry()
+                x = min(max(g.x(), ag.x()), ag.right() - g.width() + 1)
+                y = min(max(g.y(), ag.y()), ag.bottom() - g.height() + 1)
+                if (x, y) != (g.x(), g.y()):
+                    obj.move(x, y)
+            except Exception:
+                pass
+        return False
+
+
 class HangWatch(QObject):
     """Si la ventana se queda congelada («No responde») más de 6 s, anota en «bloqueos.txt» en qué línea del programa
     estaba atascada (con faulthandler, que lo escribe desde fuera aunque el programa esté trabado). Así un cuelgue que
@@ -10024,6 +10062,8 @@ if __name__ == "__main__":
         _server.listen(_name)
     except Exception:
         _server = None
+    _fit = FitDialogs(app)
+    app.installEventFilter(_fit)
     w = Main()
     _hang = HangWatch(app)
 

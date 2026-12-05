@@ -1,6 +1,10 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.54', [
+        'Al poner una canción (o al pasar sola a la siguiente) la lista ya no se desplaza: te quedas donde estabas mirando.',
+        'Las ventanas ya no son más altas que la pantalla: en pantallas de 1366×768 la de «Recortar portada en cuadrado» (y otras) se salía por abajo y había que minimizar para llegar al botón de guardar. Ahora se ajustan solas.',
+    ]),
     ('2.53', [
         '«Unir carpeta de artistas con la biblioteca» ahora también funciona con canciones sueltas (una carpeta de descargas sin subcarpetas): se agrupan por el artista de sus etiquetas o de su nombre («03. Amon Amarth - …») y van a la carpeta de ese artista en tu biblioteca.',
         'Al unir, una carpeta de álbum llamada «Artista - Álbum» se reconoce y entra como subcarpeta dentro de la carpeta del artista.',

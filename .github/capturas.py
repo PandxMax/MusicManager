@@ -115,6 +115,8 @@ for k, v in {"welcomed": 1, "auto_update": 0, "last_dir": first, "open_last": 1,
     cfg.setValue(k, v)
 cfg.sync()
 
+_fit = mm.FitDialogs(app)
+app.installEventFilter(_fit)
 w = mm.Main()
 w.resize(1366, 768)
 w.show()
@@ -1381,6 +1383,42 @@ try:
     assert no_move and os.path.isdir(os.path.join(B_, "ArrastreA")) and len(asked) == 2
 except Exception:
     print("FALLO arbol", ascii(traceback.format_exc()), flush=True)
+
+# ---------------- la lista no se mueve al poner una canción; diálogos que caben en la pantalla
+try:
+    w.load_folder(os.path.join(root, "Muchos") if os.path.isdir(os.path.join(root, "Muchos")) else root)
+    wait(800)
+    if w.list.count() < 10:
+        w.load_folder(os.path.join(root, "Lote"))
+        wait(800)
+    vs = w.list.verticalScrollBar()
+    vs.setValue(vs.maximum() // 2 or vs.maximum())
+    wait(300)
+    v0 = vs.value()
+    w.play_item(w.list.item(w.list.count() - 1))
+    wait(400)
+    v1 = vs.value()
+    w.play_item(w.list.item(0))
+    wait(200)
+    w.step_play(1, auto=True)
+    wait(400)
+    v2 = vs.value()
+    w.stop_play()
+    print("scroll al reproducir:", v0, "->", v1, "->", v2, "max", vs.maximum(), flush=True)
+    assert v0 == v1 == v2
+    import covercrop
+    from PyQt6.QtGui import QImage as _QI, QColor as _QCc
+    im = _QI(712, 1000, _QI.Format.Format_RGB32); im.fill(_QCc(90, 30, 140))
+    from PyQt6.QtCore import QBuffer as _QB, QByteArray as _QBA
+    ba = _QBA(); bf = _QB(ba); bf.open(_QB.OpenModeFlag.WriteOnly); im.save(bf, "PNG")
+    cd_ = covercrop.CropDialog(w, bytes(ba), 1000, "prueba")
+    QTimer.singleShot(700, lambda: (shot(cd_, "s_recortar_cabe"), print("recortar: ventana", cd_.frameGeometry().getRect(),
+                                     "pantalla", (cd_.screen() or app.primaryScreen()).availableGeometry().getRect(), flush=True), cd_.reject()))
+    cd_.exec()
+    ag = (cd_.screen() or app.primaryScreen()).availableGeometry()
+    assert cd_.frameGeometry().bottom() <= ag.bottom() + 1
+except Exception:
+    print("FALLO scroll/recortar", ascii(traceback.format_exc()), flush=True)
 
 # ---------------- «Unir carpeta de artistas con la biblioteca por géneros»
 try:

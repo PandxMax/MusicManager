@@ -2049,3 +2049,12 @@ ROWS += [
      'Each artist folder is merged with the same artist\'s folder in your genre library: its songs and albums move there and the empty folder disappears. Loose songs (without a folder) go to their artist\'s folder based on their tags or name. Artists not in the library can be sent to a genre or left where they are. Nothing moves until you press "Merge", and it can be undone with Ctrl+Alt+Z.',
      'Каждая папка исполнителя объединяется с папкой того же исполнителя в библиотеке по жанрам: песни и альбомы переносятся туда, а пустая папка исчезает. Отдельные песни (без папки) попадают в папку своего исполнителя по тегам или имени. Исполнителей, которых нет в библиотеке, можно отправить в жанр или оставить. Ничего не перемещается, пока не нажмёте «Объединить», отменяется Ctrl+Alt+Z.'),
 ]
+
+ROWS += [
+    ('Al poner una canción (o al pasar sola a la siguiente) la lista ya no se desplaza: te quedas donde estabas mirando.',
+     'When you play a song (or it moves on to the next one by itself) the list no longer scrolls: you stay where you were looking.',
+     'При запуске песни (или автоматическом переходе к следующей) список больше не прокручивается: вы остаётесь там, где смотрели.'),
+    ('Las ventanas ya no son más altas que la pantalla: en pantallas de 1366×768 la de «Recortar portada en cuadrado» (y otras) se salía por abajo y había que minimizar para llegar al botón de guardar. Ahora se ajustan solas.',
+     'Windows are no longer taller than the screen: on 1366×768 screens "Crop cover to square" (and others) went off the bottom and you had to minimize to reach the save button. Now they fit automatically.',
+     'Окна больше не выше экрана: на экранах 1366×768 окно «Обрезать обложку до квадрата» (и другие) выходило за нижний край, и приходилось сворачивать, чтобы добраться до кнопки сохранения. Теперь они подстраиваются сами.'),
+]
