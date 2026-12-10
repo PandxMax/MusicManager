@@ -1,6 +1,10 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.58', [
+        'Sonido: si cambias de altavoz con el programa abierto (audífonos, Bluetooth, la tele…), Music Manager pasa al nuevo predeterminado de Windows. Antes seguía mandando el sonido al anterior: la canción avanzaba pero no se oía.',
+        'Nuevo menú Reproducción → Salida de audio, para elegir por dónde suena Music Manager (o dejar «el predeterminado de Windows»).',
+    ]),
     ('2.57', [
         '«Quitar paréntesis»: si al limpiar un nombre quedaría igual que otro archivo de la carpeta (por ejemplo «13. Tony Rosado - Ya Te Olvidé» y «Tony Rosado - Ya Te Olvidé»), la tabla lo avisa en naranja antes de aplicar y ese archivo no se renombra, en vez de mostrar un error después. El título y el álbum sí se limpian.',
     ]),

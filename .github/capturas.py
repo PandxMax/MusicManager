@@ -317,6 +317,9 @@ try:
     mm.QMessageBox.warning = staticmethod(lambda *a, **k: errs.append(a[2] if len(a) > 2 else a))
     def _acc():
         dlg_ = QApplication.activeModalWidget()
+        if dlg_ is None:
+            QTimer.singleShot(300, _acc)
+            return
         tbl = dlg_.findChild(mm.QTableWidget)
         print("choque tabla:", ascii(tbl.item(0, 1).text() if tbl and tbl.rowCount() else None), flush=True)
         dlg_.accept()
@@ -1461,6 +1464,19 @@ try:
     assert got and got[0].get("ok") and got[0].get("tag", "").startswith("v") and got[0].get("url", "").endswith(".zip")
 except Exception:
     print("FALLO actualizar403", ascii(traceback.format_exc()), flush=True)
+
+# ---------------- salida de audio: sigue al altavoz predeterminado y se puede elegir en el menú
+try:
+    from PyQt6.QtWidgets import QMenu as _QM
+    outs = mm.QMediaDevices.audioOutputs()
+    print("salida audio: dispositivos", [ascii(d.description()) for d in outs], "actual", ascii(w.audio.device().description()), flush=True)
+    m_ = _QM()
+    w.fill_out_menu(m_)
+    print("salida audio: menú", [ascii(a.text()) for a in m_.actions() if a.text()], flush=True)
+    w.follow_audio_output()
+    assert m_.actions()
+except Exception:
+    print("FALLO salida", ascii(traceback.format_exc()), flush=True)
 
 # ---------------- «Unir carpeta de artistas con la biblioteca por géneros»
 try:

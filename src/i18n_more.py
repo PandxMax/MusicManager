@@ -2088,3 +2088,24 @@ ROWS += [
      "⚠ %s file(s) aren't renamed because another file with that name already exists (probably the same song twice).",
      '⚠ %s файл(ов) не переименовываются, потому что файл с таким именем уже есть (вероятно, та же песня дважды).'),
 ]
+
+ROWS += [
+    ('Sonido: si cambias de altavoz con el programa abierto (audífonos, Bluetooth, la tele…), Music Manager pasa al nuevo predeterminado de Windows. Antes seguía mandando el sonido al anterior: la canción avanzaba pero no se oía.',
+     "Sound: if you switch speakers while the program is open (headphones, Bluetooth, the TV…), Music Manager moves to Windows' new default. Before, it kept sending sound to the old one: the song advanced but couldn't be heard.",
+     'Звук: если вы меняете устройство вывода при открытой программе (наушники, Bluetooth, телевизор…), Music Manager переходит на новое устройство Windows по умолчанию. Раньше звук шёл на старое: песня шла, но её не было слышно.'),
+    ('Nuevo menú Reproducción → Salida de audio, para elegir por dónde suena Music Manager (o dejar «el predeterminado de Windows»).',
+     'New menu Playback → Audio output, to choose where Music Manager plays (or keep "Windows default").',
+     'Новое меню Воспроизведение → Вывод звука, чтобы выбрать, куда играет Music Manager (или оставить «по умолчанию Windows»).'),
+    ('🔈 Salida de audio',
+     '🔈 Audio output',
+     '🔈 Вывод звука'),
+    ('El predeterminado de Windows (sigue al que elijas en Windows)',
+     'Windows default (follows what you pick in Windows)',
+     'По умолчанию Windows (следует выбору в Windows)'),
+    ('Salida de audio: ',
+     'Audio output: ',
+     'Вывод звука: '),
+    ('(sin reproductor)',
+     '(no player)',
+     '(нет плеера)'),
+]

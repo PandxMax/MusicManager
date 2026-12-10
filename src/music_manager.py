@@ -15,7 +15,7 @@ from PyQt6.QtCore import QItemSelectionModel, QEventLoop, QAbstractNativeEventFi
 from PyQt6.QtCore import (QAbstractNativeEventFilter, QCoreApplication, Qt, QSettings, QThread, pyqtSignal, QMimeData, QUrl, QSize,
                           QTimer, QRectF, QStandardPaths, QPropertyAnimation, QEasingCurve, QPoint, QRect, QBuffer, QByteArray, QIODevice, QEvent, QPointF, QPersistentModelIndex, QObject)
 from PyQt6.QtGui import (QFontMetrics, QAction, QColor, QBrush, QIcon, QPixmap, QPainter, QImage,
-                         QFont, QDesktopServices, QShortcut, QKeySequence, QDrag, QPalette, QLinearGradient, QPainterPath, QPolygonF, QCursor, QMouseEvent, QPen, QTextOption)
+                         QFont, QDesktopServices, QShortcut, QKeySequence, QDrag, QPalette, QLinearGradient, QPainterPath, QPolygonF, QCursor, QMouseEvent, QPen, QTextOption, QActionGroup)
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem,
     QListWidget, QListWidgetItem, QListView, QAbstractItemView, QVBoxLayout,
@@ -57,7 +57,7 @@ except ImportError:
     send2trash = None
 
 try:
-    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
     HAS_AUDIO = True
 except ImportError:
     HAS_AUDIO = False
@@ -75,7 +75,7 @@ KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
 THUMB, COVER = 96, 200
 THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
-APP_VERSION = "2.57"
+APP_VERSION = "2.58"
 
 
 class TMenu(QMenu):
@@ -1176,7 +1176,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = "MusicManager/2.57 (https://github.com/PandxMax/MusicManager)"
+    UA = "MusicManager/2.58 (https://github.com/PandxMax/MusicManager)"
 
     def __init__(self, groups, side):
         super().__init__()
@@ -5468,6 +5468,16 @@ class Main(QMainWindow):
             self.audio = QAudioOutput()
             self.player.setAudioOutput(self.audio)
             self.audio.setVolume(vol_curve(50))
+            # Qt se queda con el altavoz que era el predeterminado al abrir el programa: si luego cambias a audífonos,
+            # Bluetooth o la tele, seguía mandando el sonido al anterior (la canción avanzaba pero no se oía).
+            self.out_choice = self.cfg.value("audio_out", "") or ""
+            self.mdev = QMediaDevices(self)
+            self.mdev.audioOutputsChanged.connect(self.follow_audio_output)
+            self.out_t = QTimer(self)
+            self.out_t.setInterval(3000)
+            self.out_t.timeout.connect(self.follow_audio_output)
+            self.out_t.start()
+            self.follow_audio_output()
             self.player.positionChanged.connect(self.on_pos)
             self.player.durationChanged.connect(self.on_dur)
             self.player.playbackStateChanged.connect(self.on_state)
@@ -5482,6 +5492,48 @@ class Main(QMainWindow):
             for w in (self.btn_prev, self.btn_play, self.btn_stop, self.btn_next, self.btn_list, self.seek, self.vol, self.btn_fx):
                 w.setEnabled(False)
         return bar
+
+    def follow_audio_output(self):
+        """Manda el sonido al altavoz elegido en Reproducción → Salida de audio o, si es «el de Windows», al que
+        Windows tenga como predeterminado en este momento."""
+        if self.player is None:
+            return
+        want = None
+        if self.out_choice:
+            want = next((d for d in QMediaDevices.audioOutputs() if bytes(d.id()).hex() == self.out_choice), None)
+        if want is None:
+            want = QMediaDevices.defaultAudioOutput()
+        if want.isNull():
+            return
+        if bytes(self.audio.device().id()) != bytes(want.id()):
+            self.audio.setDevice(want)
+
+    def fill_out_menu(self, menu):
+        menu.clear()
+        if self.player is None:
+            menu.addAction(T("(sin reproductor)")).setEnabled(False)
+            return
+        g = QActionGroup(menu)
+        cur = self.out_choice
+        a = menu.addAction(T("El predeterminado de Windows (sigue al que elijas en Windows)"))
+        a.setCheckable(True)
+        a.setChecked(not cur)
+        a.triggered.connect(lambda: self.set_audio_out(""))
+        g.addAction(a)
+        menu.addSeparator()
+        for d in QMediaDevices.audioOutputs():
+            hid = bytes(d.id()).hex()
+            a = menu.addAction(d.description())
+            a.setCheckable(True)
+            a.setChecked(hid == cur)
+            a.triggered.connect(lambda _=False, h=hid: self.set_audio_out(h))
+            g.addAction(a)
+
+    def set_audio_out(self, hid):
+        self.out_choice = hid
+        self.cfg.setValue("audio_out", hid)
+        self.follow_audio_output()
+        self.statusBar().showMessage(T("Salida de audio: ") + (self.audio.device().description() if self.player else ""))
 
     def play_item(self, item, user=True):
         path = item.data(PATH_ROLE) if item is not None else None
@@ -8568,6 +8620,10 @@ class Main(QMainWindow):
         p.addAction(self.act("🪟 Separar el reproductor (dos ventanas)\tCtrl+Shift+M", lambda: self.enter_mini(True),
                              "El reproductor pasa a su propia ventana y el editor sigue abierto"))
         p.addAction(self.act("➕ Añadir selección a la lista", lambda: self.pl_add(self.selected_paths())))
+        if HAS_AUDIO:
+            p.addSeparator()
+            om = p.addMenu(T("🔈 Salida de audio"))
+            om.aboutToShow.connect(lambda m=om: self.fill_out_menu(m))
 
         t = mb.addMenu("&Herramientas")
         t.setToolTipsVisible(True)
