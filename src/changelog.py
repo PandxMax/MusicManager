@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.57', [
+        '«Quitar paréntesis»: si al limpiar un nombre quedaría igual que otro archivo de la carpeta (por ejemplo «13. Tony Rosado - Ya Te Olvidé» y «Tony Rosado - Ya Te Olvidé»), la tabla lo avisa en naranja antes de aplicar y ese archivo no se renombra, en vez de mostrar un error después. El título y el álbum sí se limpian.',
+    ]),
     ('2.56', [
         '«Quitar paréntesis»: también quita el número cuando solo lleva un espacio detrás, como en «03 Grupo Néctar - El Arbolito». Se quita si tiene un cero delante («03») o si detrás viene «Artista - Título»; títulos como «7 Rings» o «99 Luftballons» se quedan igual.',
     ]),

@@ -2073,3 +2073,18 @@ ROWS += [
      '"Remove parentheses": also removes the number when only a space follows it, as in "03 Grupo Néctar - El Arbolito". It is removed if it has a leading zero ("03") or is followed by "Artist - Title"; titles like "7 Rings" or "99 Luftballons" stay as they are.',
      '«Убрать скобки»: убирает и номер, за которым идёт только пробел, как в «03 Grupo Néctar - El Arbolito». Он убирается, если начинается с нуля («03») или дальше идёт «Исполнитель - Название»; названия вроде «7 Rings» или «99 Luftballons» не меняются.'),
 ]
+
+ROWS += [
+    ('«Quitar paréntesis»: si al limpiar un nombre quedaría igual que otro archivo de la carpeta (por ejemplo «13. Tony Rosado - Ya Te Olvidé» y «Tony Rosado - Ya Te Olvidé»), la tabla lo avisa en naranja antes de aplicar y ese archivo no se renombra, en vez de mostrar un error después. El título y el álbum sí se limpian.',
+     '"Remove parentheses": if cleaning a name would make it identical to another file in the folder (for example "13. Tony Rosado - Ya Te Olvidé" and "Tony Rosado - Ya Te Olvidé"), the table warns in orange before applying and that file is not renamed, instead of showing an error afterwards. Title and album are still cleaned.',
+     '«Убрать скобки»: если после очистки имя совпало бы с другим файлом в папке (например, «13. Tony Rosado - Ya Te Olvidé» и «Tony Rosado - Ya Te Olvidé»), таблица предупреждает оранжевым до применения, и этот файл не переименовывается, вместо ошибки потом. Название и альбом всё равно очищаются.'),
+    ('⚠ Ya existe «%s»',
+     '⚠ "%s" already exists',
+     '⚠ «%s» уже существует'),
+    ('No se cambia el nombre de este archivo porque ya hay otro con ese nombre en la carpeta. Suele ser la misma canción repetida: compáralas y borra la que sobre (Herramientas → Buscar canciones repetidas).',
+     "This file isn't renamed because there is already another file with that name in the folder. It's usually the same song twice: compare them and delete the extra one (Tools → Find duplicate songs).",
+     'Этот файл не переименовывается, потому что в папке уже есть файл с таким именем. Обычно это одна и та же песня дважды: сравните и удалите лишнюю (Инструменты → Найти повторяющиеся песни).'),
+    ('⚠ %s archivo(s) no se renombran porque ya existe otro con ese nombre (probablemente la misma canción repetida).',
+     "⚠ %s file(s) aren't renamed because another file with that name already exists (probably the same song twice).",
+     '⚠ %s файл(ов) не переименовываются, потому что файл с таким именем уже есть (вероятно, та же песня дважды).'),
+]

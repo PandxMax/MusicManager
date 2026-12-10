@@ -304,6 +304,28 @@ try:
     wait(300)
     w.pending.pop(hp[0], None)
     w.mark_items()
+    # dos archivos que quedarían con el mismo nombre: no se renombra el segundo y se avisa en la tabla
+    dd = os.path.join(root, "Choque")
+    os.makedirs(dd, exist_ok=True)
+    srcf = hp[0]
+    for n_ in ("Tony Rosado - Ya Te Olvide.mp3", "13. Tony Rosado - Ya Te Olvide.mp3"):
+        shutil.copy(srcf, os.path.join(dd, n_))
+    w.load_folder(dd)
+    wait(500)
+    errs = []
+    _wq = mm.QMessageBox.warning
+    mm.QMessageBox.warning = staticmethod(lambda *a, **k: errs.append(a[2] if len(a) > 2 else a))
+    def _acc():
+        dlg_ = QApplication.activeModalWidget()
+        tbl = dlg_.findChild(mm.QTableWidget)
+        print("choque tabla:", ascii(tbl.item(0, 1).text() if tbl and tbl.rowCount() else None), flush=True)
+        dlg_.accept()
+    QTimer.singleShot(600, _acc)
+    w.open_strip_parens([os.path.join(dd, f) for f in sorted(os.listdir(dd))])
+    wait(600)
+    mm.QMessageBox.warning = _wq
+    print("choque: avisos", len(errs), "archivos", ascii(sorted(os.listdir(dd))), flush=True)
+    assert not errs and len(os.listdir(dd)) == 2
 except Exception as e:
     print("parentesis error:", ascii(str(e)), flush=True)
 

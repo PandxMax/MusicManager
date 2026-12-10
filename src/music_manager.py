@@ -6,7 +6,7 @@ Music Manager: explorador de carpetas (arrastrar y soltar) + editor de metadatos
 Instalación:   pip install PyQt6 mutagen send2trash
 Ejecutar:      python src/music_manager.py
 """
-import sys, os, json, re, shutil, time, threading, base64, html, urllib.request, urllib.error, urllib.parse
+import sys, os, json, re, shutil, time, threading, unicodedata, base64, html, urllib.request, urllib.error, urllib.parse
 import secret
 from functools import lru_cache
 from urllib.parse import quote_plus, quote
@@ -75,7 +75,7 @@ KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
 THUMB, COVER = 96, 200
 THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
-APP_VERSION = "2.56"
+APP_VERSION = "2.57"
 
 
 class TMenu(QMenu):
@@ -1176,7 +1176,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = "MusicManager/2.56 (https://github.com/PandxMax/MusicManager)"
+    UA = "MusicManager/2.57 (https://github.com/PandxMax/MusicManager)"
 
     def __init__(self, groups, side):
         super().__init__()
@@ -6407,6 +6407,7 @@ class Main(QMainWindow):
         def preview():
             plan.clear()
             tb.setRowCount(0)
+            taken, clashes = {}, 0   # nombres nuevos ya usados en esta misma tanda
             for p in paths:
                 stem = os.path.splitext(os.path.basename(p))[0]
                 title = self.val(p, "title")
@@ -6422,21 +6423,48 @@ class Main(QMainWindow):
                 nstem = safe_filename(nstem) or stem
                 ntitle = ntitle or title
                 nalbum = nalbum or album
+                clash = ""
+                if nstem != stem:
+                    # ¿ya hay otro archivo con ese nombre? Entonces no se renombra (sería la misma canción repetida o
+                    # dos versiones, como «X» y «X (Remix)»); el título y el álbum sí se limpian.
+                    newp = os.path.join(os.path.dirname(p), nstem + os.path.splitext(p)[1])
+                    key = os.path.normcase(unicodedata.normalize("NFC", newp))
+                    try:
+                        exists = os.path.exists(newp) and not os.path.samefile(p, newp)
+                    except OSError:
+                        exists = False
+                    if exists:
+                        clash = os.path.basename(newp)
+                    elif key in taken:
+                        clash = os.path.basename(taken[key])
+                    else:
+                        taken[key] = p
+                    if clash:
+                        clashes += 1
                 if nstem == stem and ntitle == title and nalbum == album:
                     continue
-                plan.append((p, nstem if nstem != stem else None, ntitle if ntitle != title else None,
+                plan.append((p, nstem if (nstem != stem and not clash) else None, ntitle if ntitle != title else None,
                              nalbum if nalbum != album else None))
                 r = tb.rowCount()
                 tb.insertRow(r)
-                for c_, txt in enumerate((stem, nstem if nstem != stem else "—", title, ntitle if ntitle != title else "—",
+                for c_, txt in enumerate((stem, (T("⚠ Ya existe «%s»") % clash) if clash else
+                                          (nstem if nstem != stem else "—"), title, ntitle if ntitle != title else "—",
                                           album, nalbum if nalbum != album else "—")):
-                    tb.setItem(r, c_, QTableWidgetItem(txt))
+                    it_ = QTableWidgetItem(txt)
+                    if clash and c_ == 1:
+                        it_.setForeground(QColor("#F59E0B"))
+                        it_.setToolTip(T("No se cambia el nombre de este archivo porque ya hay otro con ese nombre en la "
+                                         "carpeta. Suele ser la misma canción repetida: compáralas y borra la que sobre "
+                                         "(Herramientas → Buscar canciones repetidas)."))
+                    tb.setItem(r, c_, it_)
             n_f = sum(1 for x in plan if x[1])
             n_t = sum(1 for x in plan if x[2])
             n_a = sum(1 for x in plan if x[3])
-            status.setText(T(f"{len(plan)} de {len(paths)} canciones cambian · {n_f} nombres de archivo · {n_t} títulos · "
-                             f"{n_a} álbumes.")
-                           if plan else T("Ninguna de estas canciones tiene paréntesis ni numeración que quitar."))
+            status.setText((T(f"{len(plan)} de {len(paths)} canciones cambian · {n_f} nombres de archivo · {n_t} títulos · "
+                              f"{n_a} álbumes.")
+                            if plan else T("Ninguna de estas canciones tiene paréntesis ni numeración que quitar."))
+                           + ("\n" + T(f"⚠ {clashes} archivo(s) no se renombran porque ya existe otro con ese nombre "
+                                        f"(probablemente la misma canción repetida).") if clashes else ""))
             go.setEnabled(bool(plan))
 
         for c in (c_file, c_title, c_album, c_sq, c_num):
