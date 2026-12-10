@@ -2067,3 +2067,9 @@ ROWS += [
      'GitHub limited requests for a while (error %s). Try again in an hour.',
      'GitHub временно ограничил запросы (ошибка %s). Попробуйте снова через час.'),
 ]
+
+ROWS += [
+    ('«Quitar paréntesis»: también quita el número cuando solo lleva un espacio detrás, como en «03 Grupo Néctar - El Arbolito». Se quita si tiene un cero delante («03») o si detrás viene «Artista - Título»; títulos como «7 Rings» o «99 Luftballons» se quedan igual.',
+     '"Remove parentheses": also removes the number when only a space follows it, as in "03 Grupo Néctar - El Arbolito". It is removed if it has a leading zero ("03") or is followed by "Artist - Title"; titles like "7 Rings" or "99 Luftballons" stay as they are.',
+     '«Убрать скобки»: убирает и номер, за которым идёт только пробел, как в «03 Grupo Néctar - El Arbolito». Он убирается, если начинается с нуля («03») или дальше идёт «Исполнитель - Название»; названия вроде «7 Rings» или «99 Luftballons» не меняются.'),
+]

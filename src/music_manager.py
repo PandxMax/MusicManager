@@ -75,7 +75,7 @@ KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
 THUMB, COVER = 96, 200
 THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
-APP_VERSION = "2.55"
+APP_VERSION = "2.56"
 
 
 class TMenu(QMenu):
@@ -1176,7 +1176,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = "MusicManager/2.55 (https://github.com/PandxMax/MusicManager)"
+    UA = "MusicManager/2.56 (https://github.com/PandxMax/MusicManager)"
 
     def __init__(self, groups, side):
         super().__init__()
@@ -6238,6 +6238,12 @@ class Main(QMainWindow):
         m = re.match(r"\s*\d{1,2}\s*[-–_]\s*\d{1,3}\s*[.)\-–_]?\s+"     # disco-pista: «2-09. Canción»
                      r"|\s*\d{1,3}\.\d{1,2}\s*[.)\-–_]?\s+"                  # «8.1 Canción»
                      r"|\s*\d{1,3}\s*[.)\-–_]\s*", t)                        # «8. Canción», «08 - Canción»
+        if not m:
+            # solo un espacio detrás del número: «03 Grupo Néctar - El Arbolito». Se quita si lleva cero delante
+            # («03») o si detrás viene «Artista - Título»; así «7 Rings» o «99 Luftballons» no se tocan.
+            m2 = re.match(r"\s*(\d{1,3})\s+", t)
+            if m2 and (m2.group(1).startswith("0") and len(m2.group(1)) > 1 or " - " in t[m2.end():]):
+                m = m2
         if not m:
             return t
         rest = t[m.end():].strip()

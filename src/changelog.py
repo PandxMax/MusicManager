@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.56', [
+        '«Quitar paréntesis»: también quita el número cuando solo lleva un espacio detrás, como en «03 Grupo Néctar - El Arbolito». Se quita si tiene un cero delante («03») o si detrás viene «Artista - Título»; títulos como «7 Rings» o «99 Luftballons» se quedan igual.',
+    ]),
     ('2.55', [
         '«Buscar actualizaciones» ya no falla con «GitHub respondió 403»: ese error es el límite de consultas de GitHub (60 por hora por conexión, compartido con toda la red). Ahora, si pasa, la versión nueva se busca en la página web normal de GitHub, que no tiene ese límite, y se descarga igual.',
     ]),
