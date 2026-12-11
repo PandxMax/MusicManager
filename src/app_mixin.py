@@ -1,0 +1,811 @@
+"""La aplicación: actualizaciones, idioma, ajustes, ayuda, bienvenida, reportar un problema, Ko-fi y «Acerca de».
+
+Parte de la ventana principal (clase Main en music_manager.py): Main hereda de esta clase."""
+import sys, os, json, re, shutil, time, threading, unicodedata, base64, html, urllib.request, urllib.error, urllib.parse
+import secret
+from functools import lru_cache
+from urllib.parse import quote_plus, quote
+
+from PyQt6.QtCore import QItemSelectionModel, QEventLoop, QAbstractNativeEventFilter
+from PyQt6.QtCore import (QAbstractNativeEventFilter, QCoreApplication, Qt, QSettings, QThread, pyqtSignal, QMimeData, QUrl, QSize,
+                          QTimer, QRectF, QStandardPaths, QPropertyAnimation, QEasingCurve, QPoint, QRect, QBuffer, QByteArray, QIODevice, QEvent, QPointF, QPersistentModelIndex, QObject)
+from PyQt6.QtGui import (QFontMetrics, QAction, QColor, QBrush, QIcon, QPixmap, QPainter, QImage,
+                         QFont, QDesktopServices, QShortcut, QKeySequence, QDrag, QPalette, QLinearGradient, QPainterPath, QPolygonF, QCursor, QMouseEvent, QPen, QTextOption, QActionGroup)
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem,
+    QListWidget, QListWidgetItem, QListView, QAbstractItemView, QVBoxLayout,
+    QHBoxLayout, QGridLayout, QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QTextEdit,
+    QPushButton, QComboBox, QGroupBox, QCheckBox, QFileDialog, QMessageBox,
+    QInputDialog, QGraphicsDropShadowEffect, QToolTip, QStackedWidget, QStyle, QStyleOptionSlider, QHeaderView, QMenu, QToolBar, QTabWidget, QColorDialog, QSizePolicy, QScrollArea, QFileIconProvider, QFrame, QSlider, QDialog, QTextBrowser, QProgressDialog, QKeySequenceEdit, QAbstractSpinBox, QLayout, QRubberBand, QSplashScreen, QToolButton, QAbstractScrollArea, QStyledItemDelegate, QStyleOptionViewItem, QAbstractItemDelegate, QTableWidget, QTableWidgetItem, QRadioButton, QButtonGroup,
+)
+import mutagen
+import i18n
+import icons
+import thumbs
+import i18n_more
+from i18n import tr as T
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4, MP4Cover
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import USLT, APIC, SYLT, COMM
+from mutagen.easyid3 import EasyID3
+from core import *  # noqa: F401,F403
+from core import _clean_title, _main_artist  # noqa: F401
+from workers import *  # noqa: F401,F403
+from widgets import *  # noqa: F401,F403
+from hotkeys import *  # noqa: F401,F403
+
+
+class AppMixin:
+
+    def auto_check_updates(self):
+        self.report_update_result()
+        self.show_whats_new()
+        if int(self.cfg.value("auto_update", 1) or 0):
+            self.check_updates(manual=False)
+
+    def update_lang_btn(self):
+        code = i18n.CUR
+        self.lang_btn.setIcon(icons.flag_icon(code))
+        self.lang_btn.setText(code.upper())
+
+    def set_language(self, code):
+        """Cambia el idioma al momento, sin reiniciar."""
+        i18n.set_lang(code)
+        self.cfg.setValue("lang", code)
+        i18n.retranslate(self)
+        self.update_lang_btn()
+        for fn in (self.update_vol_icon, self.update_xfer, self.update_tree_titles):
+            try:
+                fn()
+            except Exception:
+                note_quiet()
+        self.statusBar().showMessage({"es": "Idioma: Español", "en": "Language: English",
+                                      "ru": "Язык: Русский"}.get(code, ""), 3000)
+
+    def open_settings(self, tab="ia"):
+        tab = {0: "ia", 1: "apariencia", 2: "idioma", 3: "fuentes"}.get(tab, tab)
+        snap = (self.theme, self.accent, i18n.CUR)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Ajustes")
+        dlg.resize(780, 540)
+        outer = QVBoxLayout(dlg)
+        body = QHBoxLayout()
+        outer.addLayout(body, 1)
+        nav = QTreeWidget()
+        nav.setObjectName("settingsnav")
+        nav.setHeaderHidden(True)
+        nav.setFixedWidth(210)
+        nav.setIndentation(14)
+        body.addWidget(nav)
+        right = QVBoxLayout()
+        body.addLayout(right, 1)
+        head = QLabel("")
+        head.setObjectName("title")
+        right.addWidget(head)
+        stack = QStackedWidget()
+        right.addWidget(stack, 1)
+        pages, titles, apply_fns = {}, [], []
+
+        def add_page(key, title, widget, parent=None):
+            it = QTreeWidgetItem([T(title)])
+            it.setData(0, Qt.ItemDataRole.UserRole, key)
+            (parent.addChild(it) if parent is not None else nav.addTopLevelItem(it))
+            if widget is not None:
+                pages[key] = stack.addWidget(widget)
+            titles.append((it, title))
+            return it
+
+        def page(*items):
+            w = QWidget()
+            lay = QVBoxLayout(w)
+            lay.setContentsMargins(4, 8, 4, 4)
+            for x in items:
+                lay.addWidget(x) if isinstance(x, QWidget) else lay.addLayout(x)
+            lay.addStretch(1)
+            return w
+
+        def chk(text, key, default):
+            c = QCheckBox(text)
+            c.setChecked(bool(int(self.cfg.value(key, default) or 0)))
+            apply_fns.append(lambda c=c, key=key: self.cfg.setValue(key, 1 if c.isChecked() else 0))
+            return c
+
+        # General
+        snap_trees = getattr(self, "trees_mode", "normal")
+        r_tn = QRadioButton("Siempre visibles a la izquierda (normal)")
+        r_td = QRadioButton("Escondidas: se abren con la flechita del borde izquierdo")
+        grp_tm = QButtonGroup(dlg)
+        grp_tm.addButton(r_tn)
+        grp_tm.addButton(r_td)
+        (r_td if snap_trees == "drawer" else r_tn).setChecked(True)
+        r_tn.toggled.connect(lambda on: on and self.set_trees_mode("normal"))
+        r_td.toggled.connect(lambda on: on and self.set_trees_mode("drawer"))
+        fold_chk = QCheckBox("Barrita para ocultar y mostrar los metadatos")
+        fold_chk.setChecked(self.meta_fold)
+        apply_fns.append(lambda: self.set_meta_fold(fold_chk.isChecked()))
+        add_page("general", "General", page(
+            chk("Abrir la última carpeta al iniciar", "open_last", 1),
+            chk("Confirmar antes de eliminar (con papelera)", "confirm_delete", 1),
+            chk("Mostrar la guía rápida cada vez que se inicia", "guide_every", 0),
+            fold_chk,
+            QLabel(" "), QLabel("<b>Árboles de carpetas</b>"), r_tn, r_td))
+        # Reproductor (siempre la barra clásica; el modo celular y el modo ventana se abren con sus botones de la barra)
+        snap_style = getattr(self, "player_style", "classic")
+        hint_ps = QLabel("En la barra de reproducción, el botón de celular abre el reproductor grande y el de ventanita deja "
+                         "solo la portada en una ventana pequeña.")
+        hint_ps.setWordWrap(True)
+        hint_ps.setObjectName("hint")
+        add_page("reproductor", "Reproductor", page(QLabel("<b>Reproductor</b>"),
+                                                    chk("Pasar a la siguiente canción al terminar", "autonext", 1), hint_ps))
+        # Atajos de música
+        hk_rows = []
+        for hk_key, hk_def, hk_lab in HOTKEYS:
+            ed = QKeySequenceEdit(QKeySequence(str(self.cfg.value(hk_key, hk_def) or "")))
+            try:
+                ed.setMaximumSequenceLength(1)
+                ed.setClearButtonEnabled(True)
+            except Exception:
+                note_quiet()
+            ed.setFixedWidth(200)
+            rowk = QHBoxLayout()
+            lbk = QLabel(hk_lab)
+            lbk.setFixedWidth(170)
+            rowk.addWidget(lbk)
+            rowk.addWidget(ed)
+            dfb = QPushButton("Por defecto")
+            dfb.clicked.connect(lambda _c=False, ed=ed, d=hk_def: ed.setKeySequence(QKeySequence(d)))
+            rowk.addWidget(dfb)
+            rowk.addStretch(1)
+            hk_rows.append(rowk)
+            apply_fns.append(lambda ed=ed, k=hk_key: self.cfg.setValue(
+                k, ed.keySequence().toString(QKeySequence.SequenceFormat.PortableText)))
+        apply_fns.append(lambda: self.music_keys.load())
+        hk_hint = QLabel("Haz clic en un recuadro y pulsa la tecla (o combinación) que quieras. Funcionan en el editor, en el "
+                         "modo reproductor y en la ventanita de la portada, mientras no estés escribiendo en un cuadro de "
+                         "texto. Deja un recuadro vacío para quitar ese atajo.")
+        hk_hint.setWordWrap(True)
+        hk_hint.setObjectName("hint")
+        hk_glob = chk("Funcionan también fuera del programa (escribiendo un documento, jugando…)", "hk_global", 1)
+        hk_warn = QLabel("Mientras haya una canción puesta, esas teclas quedan reservadas para la música en todo Windows: "
+                         "por ejemplo, AvPág y RePág dejan de bajar y subir la página en otros programas. Si eso te molesta, "
+                         "elige una combinación (como Ctrl+Alt+Derecha) o las teclas multimedia del teclado. Al detener la "
+                         "música o cerrar el programa, las teclas vuelven a la normalidad.")
+        hk_warn.setWordWrap(True)
+        hk_warn.setObjectName("hint")
+        apply_fns.append(lambda: self.music_keys.load())
+        add_page("atajos", "Atajos de música", page(QLabel("<b>Teclas para controlar la música</b>"), *hk_rows, hk_hint,
+                                                    QLabel(" "), hk_glob, hk_warn))
+        # Apariencia
+        theme_cb = QComboBox()
+        theme_cb.addItem(T("Oscuro"), "dark")
+        theme_cb.addItem(T("Claro"), "light")
+        theme_cb.setCurrentIndex(0 if self.theme == "dark" else 1)
+        theme_cb.currentIndexChanged.connect(lambda: self.set_theme(theme_cb.currentData()))
+        f2 = QFormLayout()
+        f2.addRow("Tema", theme_cb)
+        row = QHBoxLayout()
+        for col, name in ACCENTS:
+            b = QPushButton()
+            b.setFixedSize(30, 30)
+            b.setToolTip(name)
+            b.setStyleSheet(f"QPushButton {{ background:{col}; border:2px solid transparent; border-radius:15px; }}"
+                            f"QPushButton:hover {{ border-color:white; }}")
+            b.clicked.connect(lambda _=False, c=col: self.set_accent(c))
+            row.addWidget(b)
+        row.addStretch(1)
+        row2 = QHBoxLayout()
+        bo = QPushButton("🎨 Otro color…")
+        bo.clicked.connect(lambda: (lambda c: c.isValid() and self.set_accent(c.name()))(
+            QColorDialog.getColor(QColor(self.accent or THEMES[self.theme]["accent"]), dlg)))
+        br = QPushButton("↺ Restablecer")
+        br.clicked.connect(lambda: self.set_accent(""))
+        row2.addWidget(bo)
+        row2.addWidget(br)
+        row2.addStretch(1)
+        add_page("apariencia", "Apariencia", page(f2, QLabel("Color de acento"), row, row2))
+        # Idioma
+        lang_cb = QComboBox()
+        lang_cb.setIconSize(QSize(22, 15))
+        for code, name in i18n.LANGS:
+            lang_cb.addItem(icons.flag_icon(code), name, code)
+        lang_cb.setCurrentIndex(max(0, [c for c, _ in i18n.LANGS].index(i18n.CUR)))
+        add_page("idioma", "Idioma", page(QLabel("Idioma de la interfaz"), lang_cb,
+                                          QLabel("También puedes cambiarlo con la banderita de arriba a la derecha.")))
+        # Etiquetas (grupo)
+        grp = add_page("etiquetas", "Etiquetas", None)
+        hidden = {x for x in str(self.cfg.value("hidden_fields", "") or "").split(",") if x}
+        gl = QGridLayout()
+        boxes = {}
+        names = [(k, n) for k, n in FIELDS] + [("tech", "Información técnica (códec, tasa de bits, frecuencia…)")]
+        for i, (k, n) in enumerate(names):
+            c = QCheckBox(T(n))
+            c.setChecked(k not in hidden)
+            boxes[k] = c
+            gl.addWidget(c, i // 2, i % 2)
+        gw = QWidget()
+        gw.setLayout(gl)
+
+        def save_fields():
+            self.cfg.setValue("hidden_fields", ",".join(k for k, c in boxes.items() if not c.isChecked()))
+            self.apply_field_visibility()
+        apply_fns.append(save_fields)
+        add_page("panel", "Panel de etiquetas", page(QLabel("Campos que se muestran en el panel de metadatos:"), gw), grp)
+        size_cb = QComboBox()
+        for v in ("Original", "300", "500", "600", "800", "1000", "1200", "1600"):
+            size_cb.addItem(v if v == "Original" else v + " px", v)
+        size_cb.setCurrentIndex(max(0, size_cb.findData("Original" if self.cover_max is None else str(self.cover_max))))
+        apply_fns.append(lambda: self.set_cover_max(parse_side(size_cb.currentData())))
+        add_page("letras", "Letras", page(
+            chk("Preferir la letra sincronizada (con minutos) al buscar en LRCLIB", "prefer_synced", 1),
+            chk("Guardar también un archivo .lrc junto a la canción", "save_lrc_v2", 0)), grp)
+        add_page("portadas", "Portadas", page(QLabel("Tamaño máximo de las portadas nuevas (nunca se agranda):"), size_cb), grp)
+        # Fuentes de etiquetas
+        tok = QLineEdit(secret.get(self.cfg, "discogs_token"))
+        tok.setEchoMode(QLineEdit.EchoMode.Password)
+        tok.setPlaceholderText("Token de Discogs")
+        apply_fns.append(lambda: secret.put(self.cfg, "discogs_token", tok.text()))
+        lnk = QLabel('<a href="https://www.discogs.com/settings/developers">Conseguir mi token (discogs.com/settings/developers)</a>')
+        lnk.setOpenExternalLinks(True)
+        add_page("fuentes", "Fuentes de etiquetas", page(
+            QLabel("MusicBrainz no necesita clave. Discogs necesita un token personal gratuito:"), tok, lnk))
+        # Inteligencia artificial (los campos que usa el resto del programa)
+        self.ai_cfg.show()
+        add_page("ia", "Inteligencia artificial", page(QLabel("Elige el proveedor, el modelo y pega tu clave."), self.ai_cfg))
+
+        nav.expandAll()
+
+        def on_nav(cur, _prev):
+            if cur is None:
+                return
+            key = cur.data(0, Qt.ItemDataRole.UserRole)
+            if key not in pages:
+                if cur.childCount():
+                    nav.setCurrentItem(cur.child(0))
+                return
+            stack.setCurrentIndex(pages[key])
+            head.setText(T(next(t for it, t in titles if it is cur)))
+        nav.currentItemChanged.connect(on_nav)
+
+        def change_lang():
+            self.set_language(lang_cb.currentData())
+            i18n.retranslate(dlg)
+            for it, t in titles:
+                it.setText(0, T(t))
+            cur = nav.currentItem()
+            if cur is not None:
+                head.setText(T(next(t for it, t in titles if it is cur)))
+        lang_cb.currentIndexChanged.connect(change_lang)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        okb, cb = QPushButton("Aceptar"), QPushButton("Cancelar")
+        okb.setObjectName("accent")
+        okb.clicked.connect(dlg.accept)
+        cb.clicked.connect(dlg.reject)
+        btns.addWidget(okb)
+        btns.addWidget(cb)
+        outer.addLayout(btns)
+        i18n.retranslate(dlg)
+        first = next((it for it, _ in titles if it.data(0, Qt.ItemDataRole.UserRole) == tab), titles[0][0])
+        nav.setCurrentItem(first)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        if accepted:
+            for fn in apply_fns:
+                fn()
+            prov = self.provider.currentText()
+            self.cfg.setValue("provider", prov)
+            secret.put(self.cfg, f"key_{prov}", self.key_le.text())
+            self.cfg.setValue(f"model_{prov}", self.model_cb.currentText().strip())
+        else:
+            if snap[0] != self.theme:
+                self.set_theme(snap[0])
+            if snap[1] != self.accent:
+                self.set_accent(snap[1])
+            if snap[2] != i18n.CUR:
+                self.set_language(snap[2])
+            if snap_style != getattr(self, "player_style", "classic"):
+                self.set_player_style(snap_style)
+            if snap_trees != getattr(self, "trees_mode", "normal"):
+                self.set_trees_mode(snap_trees)
+            self.provider.setCurrentText(str(self.cfg.value("provider", "Claude")))
+            self.on_provider(self.provider.currentText())
+        self.ai_cfg.hide()
+        self.ai_cfg.setParent(self)
+        self.ai_cfg.hide()
+
+    def show_guide(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Guía rápida")
+        box.setIconPixmap(self.logo_pm.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio,
+                                              Qt.TransformationMode.SmoothTransformation))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(T(i18n_more.GUIDE_ES))
+        box.exec()
+
+    # ------------------------------------------------------- Actualizaciones
+    def check_updates(self, manual=True):
+        if getattr(self, "upd_worker", None) is not None and self.upd_worker.isRunning():
+            return
+        self._upd_manual = manual
+        if manual:
+            self.statusBar().showMessage("Buscando actualizaciones…")
+        self.upd_worker = UpdateCheckWorker()
+        self.upd_worker.result.connect(self.on_update_info)
+        self.upd_worker.start()
+
+    def on_update_info(self, info):
+        manual = getattr(self, "_upd_manual", True)
+        if not info.get("ok"):
+            if manual:
+                QMessageBox.warning(self, "Actualizaciones", f"No se pudo consultar GitHub.\n{info.get('error', '')}")
+            return
+        if info.get("none") or ver_tuple(info.get("tag")) <= ver_tuple(APP_VERSION):
+            if manual:
+                QMessageBox.information(self, "Actualizaciones", f"Ya tienes la última versión ({APP_VERSION}).")
+            self.statusBar().clearMessage()
+            return
+        tag = info["tag"].lstrip("vV")
+        notes = (info.get("notes") or "").strip()
+        box = QMessageBox(self)
+        box.setWindowTitle("Hay una versión nueva")
+        box.setText(f"Versión {tag} disponible (tienes la {APP_VERSION}).")
+        if notes:
+            box.setInformativeText(notes[:600])
+        can_auto = bool(info.get("url")) and getattr(sys, "frozen", False) and sys.platform == "win32"
+        b_up = box.addButton("⬇ Actualizar ahora" if can_auto else "Abrir la página de descarga", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Más tarde", QMessageBox.ButtonRole.RejectRole)
+        i18n.retranslate(box)
+        box.exec()
+        if box.clickedButton() is not b_up:
+            return
+        if can_auto:
+            self.download_update(info)
+        else:
+            QDesktopServices.openUrl(QUrl(info.get("page") or f"https://github.com/{REPO}/releases/latest"))
+
+    @staticmethod
+    def installed_copy():
+        """True si el programa se instaló con el instalador (hay desinstalador junto al .exe)."""
+        return getattr(sys, "frozen", False) and os.path.exists(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
+
+    def download_update(self, info):
+        import tempfile
+        if self.installed_copy() and info.get("setup_url"):
+            # instalado con el instalador: se actualiza con el instalador nuevo, así Windows ve la versión correcta
+            info = dict(info, url=info["setup_url"], digest=info.get("setup_digest", ""))
+            dest = os.path.join(tempfile.gettempdir(), "MusicManager-Setup.exe")
+        else:
+            dest = os.path.join(tempfile.gettempdir(), "MusicManager-update.zip")
+        dlg = QProgressDialog("Descargando la actualización…", "Cancelar", 0, 100, self)
+        dlg.setWindowTitle("Actualizando Music Manager")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        w = UpdateDownloadWorker(info["url"], dest, info.get("digest", ""))
+        self.upd_dl = w
+
+        def prog(got, total):
+            if total:
+                dlg.setValue(int(got * 100 / total))
+            dlg.setLabelText(f"Descargando la actualización… {got / 1048576:.1f}" + (f" / {total / 1048576:.1f} MB" if total else " MB"))
+        w.progress.connect(prog)
+        w.failed.connect(lambda m: (dlg.close(), QMessageBox.warning(self, "Actualizaciones", f"No se pudo descargar: {m}")))
+        w.done.connect(lambda p: (dlg.close(), self.run_setup(p) if p.lower().endswith(".exe") else self.apply_update(p)))
+        dlg.canceled.connect(w.requestInterruption)
+        w.start()
+        dlg.show()
+
+    def run_setup(self, setup_path):
+        """Abre el instalador nuevo en modo silencioso (solo muestra una barra de progreso), que cierra el programa,
+        lo actualiza y lo vuelve a abrir."""
+        import subprocess
+        try:
+            subprocess.Popen([setup_path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+                              "/CURRENTUSER", "/LANG=" + {"en": "en", "ru": "ru"}.get(i18n.CUR, "es")],
+                             creationflags=0x00000208, close_fds=True)
+        except Exception as e:
+            QMessageBox.warning(self, "Actualizaciones", f"No se pudo abrir el instalador:\n{e}")
+            return
+        self.cfg.sync()
+        self.close()
+        QApplication.quit()
+        QTimer.singleShot(1500, lambda: os._exit(0))
+
+    def apply_update(self, zip_path):
+        """Descomprime la versión nueva (con el programa aún abierto), lo cierra del todo, copia los archivos
+        encima y lo vuelve a abrir. Deja un registro en %TEMP%\\mm_update.log para saber qué pasó."""
+        import tempfile, subprocess, zipfile
+        exe = sys.executable
+        app_dir = os.path.dirname(exe)
+        tmp = tempfile.gettempdir()
+        stage = os.path.join(tmp, "mm_update_new")
+        bat = os.path.join(tmp, "mm_update.bat")
+        log = os.path.join(tmp, "mm_update.log")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            shutil.rmtree(stage, ignore_errors=True)
+            with zipfile.ZipFile(zip_path) as z:
+                z.extractall(stage)
+            root = stage
+            name = os.path.basename(exe)
+            if not os.path.exists(os.path.join(root, name)):   # por si el zip trae una carpeta raíz
+                for d in os.listdir(stage):
+                    sub = os.path.join(stage, d)
+                    if os.path.isdir(sub) and os.path.exists(os.path.join(sub, name)):
+                        root = sub
+                        break
+                else:
+                    raise RuntimeError(f"El archivo descargado no contiene {name}.")
+            pid = os.getpid()
+            sysd = "%SystemRoot%\\System32\\"
+            script = "\r\n".join([
+                "@echo off",
+                f'set "LOG={log}"',
+                'echo Inicio de la actualizacion > "%LOG%"',
+                "set /a N=0",
+                ":wait",
+                f'{sysd}tasklist.exe /FI "PID eq {pid}" /NH 2>nul | {sysd}find.exe "{pid}" >nul',
+                "if errorlevel 1 goto go",
+                "set /a N+=1",
+                f"if %N% GEQ 15 {sysd}taskkill.exe /F /PID {pid} >nul 2>&1",
+                f"{sysd}ping.exe -n 2 127.0.0.1 >nul",
+                "if %N% GEQ 40 goto fail",
+                "goto wait",
+                ":go",
+                f"{sysd}ping.exe -n 3 127.0.0.1 >nul",
+                "set /a T=0",
+                ":copy",
+                f'{sysd}xcopy.exe "{root}\\*" "{app_dir}" /E /Y /Q /I >> "%LOG%" 2>&1',
+                "if not errorlevel 1 goto ok",
+                "set /a T+=1",
+                "echo intento %T% fallido >> \"%LOG%\"",
+                "if %T% GEQ 8 goto fail",
+                f"{sysd}ping.exe -n 3 127.0.0.1 >nul",
+                "goto copy",
+                ":ok",
+                'echo OK >> "%LOG%"',
+                f'rmdir /s /q "{stage}" 2>nul',
+                f'del "{zip_path}" 2>nul',
+                f'start "" "{exe}"',
+                "exit /b 0",
+                ":fail",
+                'echo FALLO >> "%LOG%"',
+                f'start "" "{exe}"',
+                "exit /b 1",
+                "",
+            ])
+            with open(bat, "w", encoding="mbcs", errors="replace") as fh:
+                fh.write(script)
+            subprocess.Popen(["cmd.exe", "/c", bat], creationflags=0x08000200, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Actualizaciones", f"No se pudo preparar la actualización:\n{e}")
+            return
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Actualizando", "Music Manager se cerrará, se actualizará solo y volverá a abrirse en unos segundos.\n"
+                                "Si no se abre, ábrelo tú: se habrá actualizado igual.")
+        self.cfg.sync()
+        self.close()
+        QApplication.quit()
+        QTimer.singleShot(1500, lambda: os._exit(0))   # asegura que el proceso termine del todo y se liberen los archivos
+
+    def report_update_result(self):
+        """Al abrir: si hubo una actualización pendiente de informar, dice cómo terminó."""
+        import tempfile
+        log = os.path.join(tempfile.gettempdir(), "mm_update.log")
+        if not os.path.exists(log):
+            return
+        try:
+            with open(log, encoding="mbcs", errors="replace") as fh:
+                txt = fh.read()
+            os.remove(log)
+        except OSError:
+            return
+        if "FALLO" in txt:
+            QMessageBox.warning(self, "Actualización", "La última actualización no se pudo instalar.\n\n"
+                                "Descarga el .zip nuevo desde la página de GitHub (Releases) y reemplaza la carpeta.\n\n"
+                                f"Detalle técnico:\n{txt[-500:]}")
+        elif "OK" in txt:
+            self.statusBar().showMessage(f"✔ Music Manager se actualizó correctamente (versión {APP_VERSION}).", 15000)
+
+    def toggle_auto_update(self, on):
+        self.cfg.setValue("auto_update", 1 if on else 0)
+
+    def show_whats_new(self, force=False):
+        """Pantallita con lo que cambió, la primera vez que se abre una versión nueva."""
+        last = str(self.cfg.value("last_version", "") or "")
+        self.cfg.setValue("last_version", APP_VERSION)
+        if not force and not last and not int(self.cfg.value("welcome_done", 0) or 0):
+            self.show_welcome()   # instalación nueva: en vez de la lista de novedades, un recorrido corto
+            return
+        if not force:
+            if last == APP_VERSION or (last and ver_tuple(last) > ver_tuple(APP_VERSION)):
+                return
+        if force or not last:
+            entries = [e for e in CHANGELOG if e[0] == APP_VERSION]
+        else:
+            entries = [e for e in CHANGELOG if ver_tuple(e[0]) > ver_tuple(last)]
+        if not entries:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🎉 Novedades")
+        dlg.resize(520, 440)
+        v = QVBoxLayout(dlg)
+        head = QLabel(f"<h2 style='margin:0'>🎉 Music Manager {APP_VERSION}</h2>"
+                      + (f"<p style='margin:2px 0'>Se actualizó desde la versión {last}. Esto es lo nuevo:</p>" if last and not force
+                         else "<p style='margin:2px 0'>Esto es lo nuevo en esta versión:</p>"))
+        head.setTextFormat(Qt.TextFormat.RichText)
+        head.setWordWrap(True)
+        v.addWidget(head)
+        tb = QTextBrowser()
+        tb.setHtml(changelog_html(entries))
+        v.addWidget(tb, 1)
+        ok = QPushButton("¡Entendido!")
+        ok.setObjectName("accent")
+        ok.clicked.connect(dlg.accept)
+        v.addWidget(ok, 0, Qt.AlignmentFlag.AlignRight)
+        i18n.retranslate(dlg)
+        dlg.exec()
+
+    def show_shortcuts(self):
+        rows = [("Archivos", [("F2", "Renombrar (canción o carpeta)"), ("Supr", "Eliminar (a la papelera)"),
+                              ("Ctrl + C / Ctrl + X / Ctrl + V", "Copiar / cortar / pegar"),
+                              ("F5", "Actualizar la carpeta"), ("Alt + ← / Alt + →", "Atrás / adelante"),
+                              ("Alt + ↑", "Subir a la carpeta de arriba")]),
+                ("Etiquetas", [("Ctrl + S", "Guardar los cambios"), ("Ctrl + F", "Buscar canción"),
+                               ("Ctrl + Shift + C", "Copiar metadatos"), ("Ctrl + Shift + V", "Pegar metadatos")]),
+                ("Reproducir", [("Enter / doble clic", "Reproducir la canción"), ("Espacio", "Pausa / seguir")]),
+                ("Dos árboles", [("F6", "Enviar (mover) de «De» a «A»"), ("F7", "Copiar de «De» a «A»")]),
+                ("Vista", [("Ctrl + rueda del ratón", "Agrandar o achicar las portadas"),
+                           ("Arrastrar arriba/abajo", "Sombrear varias canciones o carpetas")])]
+        dlg = QDialog(self)
+        dlg.setWindowTitle(T("Atajos de teclado"))
+        dlg.resize(560, 520)
+        v = QVBoxLayout(dlg)
+        tb = QTableWidget(0, 2)
+        tb.horizontalHeader().setVisible(False)
+        tb.verticalHeader().setVisible(False)
+        tb.setShowGrid(False)
+        tb.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        tb.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        tb.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        tb.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for group, items in rows:
+            r = tb.rowCount()
+            tb.insertRow(r)
+            gi = QTableWidgetItem(T(group).upper())
+            f = gi.font()
+            f.setBold(True)
+            f.setPointSizeF(max(7.5, f.pointSizeF() - 1))
+            gi.setFont(f)
+            gi.setForeground(QBrush(self.palette().color(QPalette.ColorRole.PlaceholderText)))
+            tb.setItem(r, 0, gi)
+            for key, what in items:
+                r = tb.rowCount()
+                tb.insertRow(r)
+                ki = QTableWidgetItem(key)
+                kf = ki.font()
+                kf.setBold(True)
+                ki.setFont(kf)
+                tb.setItem(r, 0, ki)
+                tb.setItem(r, 1, QTableWidgetItem(T(what)))
+        tb.verticalHeader().setDefaultSectionSize(30)
+        v.addWidget(tb, 1)
+        close = QPushButton(T("Cerrar"))
+        close.clicked.connect(dlg.accept)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(close)
+        v.addLayout(row)
+        dlg.exec()
+
+    def show_welcome(self):
+        """Recorrido corto para quien abre el programa por primera vez (también en Ayuda → Primeros pasos)."""
+        pages = [
+            ("folder", "Bienvenido a Music Manager",
+             "Ordena, etiqueta y escucha tu música en un solo lugar.<br><br>A la <b>izquierda</b> están tus carpetas. "
+             "«Música» ya aparece; con <b>Archivo → Agregar carpeta</b> sumas las tuyas (un disco externo, descargas…)."),
+            ("edit", "Editar es seleccionar y escribir",
+             "Haz clic en una canción (o en varias con Ctrl o Mayús) y cambia título, artista, álbum, portada o letra "
+             "abajo y a la derecha.<br><br>Nada se toca en tus archivos hasta que pulses <b>Guardar (Ctrl+S)</b>. "
+             "Mover nunca sobrescribe y borrar va a la papelera."),
+            ("sparkle", "Herramientas que hacen el trabajo",
+             "En <b>Herramientas</b>: rellenar etiquetas automáticamente, buscar portadas y letras, renombrar en lote, "
+             "encontrar duplicados, convertir formatos y revisar la calidad real (espectrograma).<br><br>"
+             "Si te equivocas al mover o renombrar: <b>Edición → Deshacer</b>."),
+            ("note", "Y a escuchar",
+             "Doble clic en una canción para reproducirla. El botón de ventanita separa el reproductor en su propia "
+             "ventana; AvPág y RePág cambian de canción aunque estés en otro programa.<br><br>"
+             "¿Algo falla? <b>Ayuda → Reportar un problema</b>. ¡Disfrútalo!"),
+        ]
+        d = QDialog(self)
+        d.setWindowTitle(T("Primeros pasos"))
+        d.setFixedSize(560, 380)
+        v = QVBoxLayout(d)
+        stack = QStackedWidget()
+        for glyph, title, body in pages:
+            w_ = QWidget()
+            pv = QVBoxLayout(w_)
+            pv.setContentsMargins(24, 14, 24, 6)
+            ic = QLabel()
+            ic.setPixmap(icons.vicon(glyph, self.palette().color(QPalette.ColorRole.Highlight)).pixmap(54, 54))
+            ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tl = QLabel("<h2>" + T(title) + "</h2>")
+            tl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            bl = QLabel(T(body))
+            bl.setWordWrap(True)
+            bl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+            bl.setTextFormat(Qt.TextFormat.RichText)
+            pv.addWidget(ic)
+            pv.addWidget(tl)
+            pv.addWidget(bl, 1)
+            stack.addWidget(w_)
+        v.addWidget(stack, 1)
+        row = QHBoxLayout()
+        dots = QLabel("")
+        back = QPushButton(T("Atrás"))
+        nxt = QPushButton("")
+        nxt.setObjectName("accent")
+        nxt.setDefault(True)
+        skip = QPushButton(T("Saltar"))
+
+        def upd():
+            i = stack.currentIndex()
+            dots.setText("  ".join("●" if k == i else "○" for k in range(stack.count())))
+            back.setEnabled(i > 0)
+            nxt.setText(T("Empezar") if i == stack.count() - 1 else T("Siguiente"))
+
+        def go(step):
+            i = stack.currentIndex() + step
+            if i >= stack.count():
+                d.accept()
+            else:
+                stack.setCurrentIndex(max(0, i))
+                upd()
+        back.clicked.connect(lambda: go(-1))
+        nxt.clicked.connect(lambda: go(1))
+        skip.clicked.connect(d.reject)
+        row.addWidget(skip)
+        row.addStretch(1)
+        row.addWidget(dots)
+        row.addStretch(1)
+        row.addWidget(back)
+        row.addWidget(nxt)
+        v.addLayout(row)
+        upd()
+        self.cfg.setValue("welcome_done", 1)
+        d.exec()
+
+    def report_problem(self):
+        """Arma un informe (versión, Windows y los últimos errores anotados) que el usuario puede revisar, copiar y
+        enviar por GitHub. No se envía nada solo: se muestra primero y lo manda la persona."""
+        import platform
+        tail = ""
+        for pth in (error_log_path(), os.path.join(os.path.dirname(error_log_path()), "errores_menores.txt"),
+                    os.path.join(os.path.dirname(error_log_path()), "bloqueos.txt")):
+            try:
+                with open(pth, encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read()[-1800:]
+                if txt.strip():
+                    tail += f"\n--- {os.path.basename(pth)} ---\n{txt}"
+            except OSError:
+                pass
+        home = os.path.expanduser("~")
+        tail = tail.replace(home, "~")   # sin el nombre de usuario de Windows
+        body = (T("¿Qué estabas haciendo y qué pasó? (escríbelo aquí)") + "\n\n\n"
+                f"Music Manager {APP_VERSION} · {platform.system()} {platform.release()} ({platform.version()})\n"
+                + (tail or "\n(" + T("sin errores anotados") + ")"))
+        d = QDialog(self)
+        d.setWindowTitle(T("Reportar un problema"))
+        d.resize(640, 520)
+        v = QVBoxLayout(d)
+        info = QLabel(T("Esto es lo que se enviará. Puedes editarlo o borrar lo que no quieras compartir (por ejemplo, "
+                        "nombres de carpetas). Nada se envía solo: al pulsar «Abrir en GitHub» se abre la página con el "
+                        "texto listo y tú lo publicas (hace falta una cuenta gratuita de GitHub). Si no tienes, usa "
+                        "«Copiar» y mándalo por donde prefieras."))
+        info.setWordWrap(True)
+        info.setObjectName("dlgsub")
+        v.addWidget(info)
+        ed = QPlainTextEdit(body)
+        v.addWidget(ed, 1)
+        row = QHBoxLayout()
+        cp = QPushButton(T("Copiar"))
+        gh = QPushButton(T("Abrir en GitHub"))
+        gh.setObjectName("accent")
+        cl = QPushButton(T("Cerrar"))
+
+        def copy():
+            QApplication.clipboard().setText(ed.toPlainText())
+            self.statusBar().showMessage(T("Informe copiado."))
+
+        def open_gh():
+            QApplication.clipboard().setText(ed.toPlainText())   # por si el texto es largo y la página lo corta
+            q = urllib.parse.urlencode({"title": f"[{APP_VERSION}] ", "body": ed.toPlainText()[:5500]})
+            QDesktopServices.openUrl(QUrl("https://github.com/PandxMax/MusicManager/issues/new?" + q))
+        cp.clicked.connect(copy)
+        gh.clicked.connect(open_gh)
+        cl.clicked.connect(d.reject)
+        row.addWidget(cp)
+        row.addStretch(1)
+        row.addWidget(cl)
+        row.addWidget(gh)
+        v.addLayout(row)
+        d.exec()
+
+    def open_error_log(self):
+        p = error_log_path()
+        if not os.path.exists(p) or os.path.getsize(p) == 0:
+            QMessageBox.information(self, T("Registro de errores"), T("No se ha anotado ningún error. ¡Todo bien!"))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    def kofi_icon(self):
+        if getattr(self, "_kofi_icon", None) is None:
+            pm = QPixmap()
+            try:
+                import kofi_data
+                pm.loadFromData(base64.b64decode("".join(kofi_data.KOFI_PNG_B64)))
+            except Exception:
+                note_quiet()
+            self._kofi_icon = QIcon(pm) if not pm.isNull() else QIcon()
+        return self._kofi_icon
+
+    def make_kofi_button(self, text):
+        b = QToolButton()
+        b.setObjectName("kofibtn")
+        b.setText(T(text))
+        b.setIcon(icons.vicon("kofi"))   # dibujado: sigue el tema y el color de acento como los demás iconos
+        b.setIconSize(QSize(20, 20))
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setToolTip(T("¿Te gusta Music Manager? Invítame un café en Ko-fi ☕ (ko-fi.com/pandxmax)"))
+        b.clicked.connect(self.open_kofi)
+        return b
+
+    def open_kofi(self):
+        try:
+            import kofi_data
+            url = kofi_data.KOFI_URL
+        except Exception:
+            url = "https://ko-fi.com/pandxmax"
+        QDesktopServices.openUrl(QUrl(url))
+
+    def show_about(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Acerca de Music Manager")
+        dlg.resize(560, 560)
+        v = QVBoxLayout(dlg)
+        top = QHBoxLayout()
+        pm = QLabel()
+        pm.setPixmap(self.logo_pm.scaled(88, 88, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        top.addWidget(pm)
+        t = QLabel(f"<h2 style='margin:0'>Music Manager</h2><p style='margin:2px 0'>{T('Versión')} <b>{APP_VERSION}</b></p>"
+                   + T(i18n_more.ABOUT_ES) +
+                   f"<p>{T('Creado por')} <b>PandxMax</b> · <a href='https://github.com/PandxMax/MusicManager'>github.com/PandxMax/MusicManager</a></p>")
+        t.setTextFormat(Qt.TextFormat.RichText)
+        t.setWordWrap(True)
+        t.setOpenExternalLinks(True)
+        top.addWidget(t, 1)
+        v.addLayout(top)
+        sup = QFrame()
+        sup.setObjectName("card")
+        sl = QHBoxLayout(sup)
+        sl.setContentsMargins(14, 10, 10, 10)
+        sup_t = QLabel(T("<b>¿Te gusta Music Manager?</b><br>Es gratis y lo hago en mi tiempo libre. Si te sirve, "
+                         "puedes apoyarlo invitándome un café en Ko-fi."))
+        sup_t.setWordWrap(True)
+        sup_t.setTextFormat(Qt.TextFormat.RichText)
+        sl.addWidget(sup_t, 1)
+        sl.addWidget(self.make_kofi_button("Apoyar en Ko-fi"), 0, Qt.AlignmentFlag.AlignVCenter)
+        v.addWidget(sup)
+        log = QTextBrowser()
+        log.setOpenExternalLinks(True)
+        log.setHtml("<h3>📜 Historial de versiones</h3>" + changelog_html(CHANGELOG, APP_VERSION))
+        v.addWidget(log, 1)
+        ok = QPushButton("Cerrar")
+        ok.clicked.connect(dlg.accept)
+        v.addWidget(ok, 0, Qt.AlignmentFlag.AlignRight)
+        dlg.exec()
