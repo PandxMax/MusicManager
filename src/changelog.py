@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.60', [
+        'Por dentro: el archivo principal del programa (más de 10 000 líneas) se repartió en archivos por área: árbol de carpetas, archivos, lista, reproductor, editor, IA, herramientas y aplicación. Por fuera todo funciona igual; así es más difícil que arreglar una cosa rompa otra.',
+    ]),
     ('2.59', [
         'Nuevo instalador «MusicManager-Setup.exe»: instala el programa sin pedir permisos de administrador, con acceso en el menú Inicio (y en el escritorio si quieres), y aparece en Configuración → Aplicaciones para desinstalarlo. Tus ajustes se conservan.',
         'Si el programa está instalado con el instalador, «Buscar actualizaciones» descarga el instalador nuevo y se actualiza solo, mostrando solo una barra de progreso. La versión portable (.zip) sigue existiendo y se actualiza como antes.',

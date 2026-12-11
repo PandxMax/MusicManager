@@ -1025,3 +1025,9 @@ VERSIÓN 2.59
  - Si el programa está instalado con el instalador, «Buscar actualizaciones» descarga el instalador nuevo
    y se actualiza solo, mostrando solo una barra de progreso. La versión portable (.zip) sigue existiendo
    y se actualiza como antes.
+
+VERSIÓN 2.60
+------------
+ - Por dentro: el archivo principal del programa (más de 10 000 líneas) se repartió en archivos por
+   área: árbol de carpetas, archivos, lista, reproductor, editor, IA, herramientas y aplicación. Por
+   fuera todo funciona igual; así es más difícil que arreglar una cosa rompa otra.

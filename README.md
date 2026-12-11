@@ -16,7 +16,7 @@
 
 <br/>
 
-![Versión](https://img.shields.io/badge/Versi%C3%B3n-2.59-7C5CFF)
+![Versión](https://img.shields.io/badge/Versi%C3%B3n-2.60-7C5CFF)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PyQt6](https://img.shields.io/badge/Interfaz-PyQt6-41CD52?logo=qt&logoColor=white)
@@ -164,12 +164,34 @@ En Windows también puedes hacer doble clic en `CREAR_PROGRAMA.bat` para crear e
 ### 📂 Estructura del proyecto
 
 ```
-src/        código del programa (music_manager.py es el principal)
+src/        código del programa
 assets/     icono y logo
-.github/    creación automática del .exe y capturas de pantalla
+installer/  receta del instalador (Inno Setup)
+.github/    creación automática del .exe y del instalador, y pruebas con capturas
 INICIAR.bat / iniciar.sh   abrir desde el código (Windows / Linux)
 CREAR_PROGRAMA.bat         crear e instalar el .exe en tu PC
 ```
+
+Dentro de `src/`, la ventana principal está repartida por áreas:
+
+| Archivo | Qué contiene |
+|---|---|
+| `music_manager.py` | Arranque del programa y armado de la ventana (menús, paneles, temas) |
+| `version.py` | El número de versión |
+| `core.py` | Base: leer y escribir etiquetas, datos técnicos, temas, portadas, utilidades |
+| `workers.py` | Tareas en segundo plano (IA, actualizaciones, portadas, letras, lotes…) |
+| `widgets.py` | Controles propios (árbol de carpetas, lista de canciones, barras, botones…) |
+| `hotkeys.py` | Atajos de teclado, también en segundo plano |
+| `tree_mixin.py` | Árbol de carpetas «De» y «A» |
+| `files_mixin.py` | Mover, copiar, renombrar, borrar y deshacer |
+| `list_mixin.py` | Lista de canciones: navegar, vistas, orden, búsqueda |
+| `player_mixin.py` | Reproductor, colas y listas de reproducción |
+| `edit_mixin.py` | Editor de etiquetas, guardar y portadas |
+| `ai_mixin.py` | IA, sugerencias de género y letras |
+| `tools_mixin.py` | Menú Herramientas |
+| `app_mixin.py` | Actualizaciones, idioma, ajustes y ayuda |
+
+Las herramientas grandes tienen su propio archivo (`spectro.py`, `convert.py`, `miniplayer.py`, `merge_folders.py`…).
 
 ---
 

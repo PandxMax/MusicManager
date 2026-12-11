@@ -2118,3 +2118,9 @@ ROWS += [
      'If the program was installed with the installer, "Check for updates" downloads the new installer and updates by itself, showing only a progress bar. The portable version (.zip) still exists and updates as before.',
      'Если программа установлена установщиком, «Проверить обновления» скачивает новый установщик и обновляется сама, показывая только индикатор. Портативная версия (.zip) осталась и обновляется как раньше.'),
 ]
+
+ROWS += [
+    ('Por dentro: el archivo principal del programa (más de 10 000 líneas) se repartió en archivos por área: árbol de carpetas, archivos, lista, reproductor, editor, IA, herramientas y aplicación. Por fuera todo funciona igual; así es más difícil que arreglar una cosa rompa otra.',
+     "Under the hood: the program's main file (over 10,000 lines) was split into files by area: folder tree, files, list, player, editor, AI, tools and app. Everything works the same; this makes it harder for fixing one thing to break another.",
+     'Внутри: главный файл программы (более 10 000 строк) разделён на файлы по областям: дерево папок, файлы, список, плеер, редактор, ИИ, инструменты и приложение. Снаружи всё работает так же; так исправление одного реже ломает другое.'),
+]
