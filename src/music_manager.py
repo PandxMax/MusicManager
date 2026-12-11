@@ -75,7 +75,7 @@ KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
 THUMB, COVER = 96, 200
 THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
-APP_VERSION = "2.58"
+APP_VERSION = "2.59"
 
 
 class TMenu(QMenu):
@@ -995,9 +995,12 @@ class UpdateCheckWorker(QThread):
             with urllib.request.urlopen(req, timeout=12) as r:
                 d = json.loads(r.read().decode("utf-8"))
             asset = next((a for a in d.get("assets", []) if a.get("name", "").lower().endswith(".zip")), None)
+            setup = next((a for a in d.get("assets", []) if a.get("name", "").lower().endswith("-setup.exe")), None)
             info = {"ok": True, "tag": d.get("tag_name", ""), "page": d.get("html_url", ""), "notes": d.get("body") or "",
                     "url": asset["browser_download_url"] if asset else "", "size": asset.get("size", 0) if asset else 0,
-                    "digest": (asset.get("digest") or "") if asset else ""}
+                    "digest": (asset.get("digest") or "") if asset else "",
+                    "setup_url": setup["browser_download_url"] if setup else "",
+                    "setup_digest": (setup.get("digest") or "") if setup else ""}
         except urllib.error.HTTPError as e:
             info = {"ok": e.code == 404, "none": e.code == 404, "error": f"GitHub respondió {e.code}"}
             if e.code in (403, 429):
@@ -1024,7 +1027,9 @@ class UpdateCheckWorker(QThread):
             tag = urllib.parse.unquote(m.group(1))
             return {"ok": True, "tag": tag, "page": final, "notes": "",
                     "url": f"https://github.com/{REPO}/releases/download/{urllib.parse.quote(tag)}/MusicManager-Windows.zip",
-                    "size": 0, "digest": ""}
+                    "size": 0, "digest": "",
+                    "setup_url": f"https://github.com/{REPO}/releases/download/{urllib.parse.quote(tag)}/MusicManager-Setup.exe",
+                    "setup_digest": ""}
         except Exception:
             return None
 
@@ -1064,6 +1069,12 @@ class UpdateDownloadWorker(QThread):
                         h.update(blk)
                 if h.hexdigest().lower() != self.digest[7:].lower():
                     raise OSError("el archivo descargado no coincide con el publicado (huella sha256 distinta)")
+            if not self.dest.lower().endswith(".zip"):
+                with open(self.dest, "rb") as fh:   # el instalador: un .exe de Windows empieza por «MZ»
+                    if fh.read(2) != b"MZ":
+                        raise OSError("el instalador descargado no es válido")
+                self.done.emit(self.dest)
+                return
             with zipfile.ZipFile(self.dest) as z:
                 bad = z.testzip()
                 if bad:
@@ -1176,7 +1187,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = "MusicManager/2.58 (https://github.com/PandxMax/MusicManager)"
+    UA = "MusicManager/2.59 (https://github.com/PandxMax/MusicManager)"
 
     def __init__(self, groups, side):
         super().__init__()
@@ -9421,9 +9432,19 @@ class Main(QMainWindow):
         else:
             QDesktopServices.openUrl(QUrl(info.get("page") or f"https://github.com/{REPO}/releases/latest"))
 
+    @staticmethod
+    def installed_copy():
+        """True si el programa se instaló con el instalador (hay desinstalador junto al .exe)."""
+        return getattr(sys, "frozen", False) and os.path.exists(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
+
     def download_update(self, info):
         import tempfile
-        dest = os.path.join(tempfile.gettempdir(), "MusicManager-update.zip")
+        if self.installed_copy() and info.get("setup_url"):
+            # instalado con el instalador: se actualiza con el instalador nuevo, así Windows ve la versión correcta
+            info = dict(info, url=info["setup_url"], digest=info.get("setup_digest", ""))
+            dest = os.path.join(tempfile.gettempdir(), "MusicManager-Setup.exe")
+        else:
+            dest = os.path.join(tempfile.gettempdir(), "MusicManager-update.zip")
         dlg = QProgressDialog("Descargando la actualización…", "Cancelar", 0, 100, self)
         dlg.setWindowTitle("Actualizando Music Manager")
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
@@ -9439,10 +9460,26 @@ class Main(QMainWindow):
             dlg.setLabelText(f"Descargando la actualización… {got / 1048576:.1f}" + (f" / {total / 1048576:.1f} MB" if total else " MB"))
         w.progress.connect(prog)
         w.failed.connect(lambda m: (dlg.close(), QMessageBox.warning(self, "Actualizaciones", f"No se pudo descargar: {m}")))
-        w.done.connect(lambda p: (dlg.close(), self.apply_update(p)))
+        w.done.connect(lambda p: (dlg.close(), self.run_setup(p) if p.lower().endswith(".exe") else self.apply_update(p)))
         dlg.canceled.connect(w.requestInterruption)
         w.start()
         dlg.show()
+
+    def run_setup(self, setup_path):
+        """Abre el instalador nuevo en modo silencioso (solo muestra una barra de progreso), que cierra el programa,
+        lo actualiza y lo vuelve a abrir."""
+        import subprocess
+        try:
+            subprocess.Popen([setup_path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+                              "/CURRENTUSER", "/LANG=" + {"en": "en", "ru": "ru"}.get(i18n.CUR, "es")],
+                             creationflags=0x00000208, close_fds=True)
+        except Exception as e:
+            QMessageBox.warning(self, "Actualizaciones", f"No se pudo abrir el instalador:\n{e}")
+            return
+        self.cfg.sync()
+        self.close()
+        QApplication.quit()
+        QTimer.singleShot(1500, lambda: os._exit(0))
 
     def apply_update(self, zip_path):
         """Descomprime la versión nueva (con el programa aún abierto), lo cierra del todo, copia los archivos

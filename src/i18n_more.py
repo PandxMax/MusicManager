@@ -2109,3 +2109,12 @@ ROWS += [
      '(no player)',
      '(нет плеера)'),
 ]
+
+ROWS += [
+    ('Nuevo instalador «MusicManager-Setup.exe»: instala el programa sin pedir permisos de administrador, con acceso en el menú Inicio (y en el escritorio si quieres), y aparece en Configuración → Aplicaciones para desinstalarlo. Tus ajustes se conservan.',
+     'New installer "MusicManager-Setup.exe": installs the program without admin rights, with a Start menu shortcut (and on the desktop if you want), and it appears in Settings → Apps to uninstall. Your settings are kept.',
+     'Новый установщик «MusicManager-Setup.exe»: устанавливает программу без прав администратора, с ярлыком в меню «Пуск» (и на рабочем столе по желанию); её можно удалить в Параметры → Приложения. Настройки сохраняются.'),
+    ('Si el programa está instalado con el instalador, «Buscar actualizaciones» descarga el instalador nuevo y se actualiza solo, mostrando solo una barra de progreso. La versión portable (.zip) sigue existiendo y se actualiza como antes.',
+     'If the program was installed with the installer, "Check for updates" downloads the new installer and updates by itself, showing only a progress bar. The portable version (.zip) still exists and updates as before.',
+     'Если программа установлена установщиком, «Проверить обновления» скачивает новый установщик и обновляется сама, показывая только индикатор. Портативная версия (.zip) осталась и обновляется как раньше.'),
+]

@@ -4,7 +4,7 @@ on:
   # cada vez que se sube una versión nueva del programa, el EXE se crea solo
   push:
     branches: [main]
-    paths: ['**.py', 'requirements.txt', 'assets/**', '.github/workflows/crear-exe.yml', '.github/slim_build.py', '!.github/capturas.py']
+    paths: ['**.py', 'requirements.txt', 'assets/**', 'installer/**', '.github/workflows/crear-exe.yml', '.github/slim_build.py', '!.github/capturas.py']
 concurrency:
   group: crear-exe
   cancel-in-progress: true
@@ -42,6 +42,31 @@ jobs:
       - name: Comprimir
         shell: pwsh
         run: Compress-Archive -Path dist/MusicManager/* -DestinationPath MusicManager-Windows.zip -Force
+      - name: Crear el instalador (Inno Setup)
+        shell: pwsh
+        run: |
+          $V = (Select-String -Path src/music_manager.py -Pattern '^APP_VERSION = "(.*)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DMyVersion=$V" installer\MusicManager.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falló" }
+          Get-Item dist\MusicManager-Setup.exe | Format-List Name, Length
+      - name: Probar el instalador (instalar en silencio, abrir, desinstalar)
+        shell: pwsh
+        run: |
+          Start-Process dist\MusicManager-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/MERGETASKS=!desktopicon' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\Music Manager"
+          if (-not (Test-Path "$dir\MusicManager.exe")) { throw "no se instaló en $dir" }
+          if (-not (Test-Path "$dir\unins000.exe")) { throw "falta el desinstalador" }
+          $env:MM_SELFTEST = "$PWD\selftest2.txt"
+          Start-Process -FilePath "$dir\MusicManager.exe" -Wait
+          Get-Content selftest2.txt
+          if (Select-String -Path selftest2.txt -Pattern "FALLA" -Quiet) { throw "el programa instalado falla" }
+          Remove-Item Env:MM_SELFTEST
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path "$dir\MusicManager.exe") { throw "el desinstalador no quitó el programa" }
+          "instalar / abrir / desinstalar: OK"
       - name: Publicar versión
         shell: bash
         env:
@@ -49,4 +74,4 @@ jobs:
         run: |
           V=$(grep -m1 '^APP_VERSION' src/music_manager.py | sed 's/.*"\(.*\)".*/\1/')
           gh release delete "v$V" --yes --cleanup-tag || true
-          gh release create "v$V" MusicManager-Windows.zip --title "Music Manager $V" --notes "Versión $V. Si ya tienes el programa, ábrelo y usa Ayuda > Buscar actualizaciones."
+          gh release create "v$V" dist/MusicManager-Setup.exe MusicManager-Windows.zip --title "Music Manager $V" --notes "Versión $V. Para instalarlo: descarga MusicManager-Setup.exe y ábrelo. Si ya tienes el programa, ábrelo y usa Ayuda > Buscar actualizaciones."

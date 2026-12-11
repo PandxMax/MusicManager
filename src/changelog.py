@@ -1,6 +1,10 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.59', [
+        'Nuevo instalador «MusicManager-Setup.exe»: instala el programa sin pedir permisos de administrador, con acceso en el menú Inicio (y en el escritorio si quieres), y aparece en Configuración → Aplicaciones para desinstalarlo. Tus ajustes se conservan.',
+        'Si el programa está instalado con el instalador, «Buscar actualizaciones» descarga el instalador nuevo y se actualiza solo, mostrando solo una barra de progreso. La versión portable (.zip) sigue existiendo y se actualiza como antes.',
+    ]),
     ('2.58', [
         'Sonido: si cambias de altavoz con el programa abierto (audífonos, Bluetooth, la tele…), Music Manager pasa al nuevo predeterminado de Windows. Antes seguía mandando el sonido al anterior: la canción avanzaba pero no se oía.',
         'Nuevo menú Reproducción → Salida de audio, para elegir por dónde suena Music Manager (o dejar «el predeterminado de Windows»).',

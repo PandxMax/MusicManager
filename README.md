@@ -8,15 +8,15 @@
 
 <br/>
 
-<a href="https://github.com/PandxMax/MusicManager/releases/latest/download/MusicManager-Windows.zip">
+<a href="https://github.com/PandxMax/MusicManager/releases/latest/download/MusicManager-Setup.exe">
   <img src="https://img.shields.io/badge/%E2%AC%87%20DESCARGAR%20PARA%20WINDOWS-7C5CFF?style=for-the-badge&logoColor=white" alt="Descargar Music Manager" height="48"/>
 </a>
 
-<sub>Descarga el .zip, descomprímelo y abre <b>MusicManager.exe</b>. Después se actualiza solo desde <i>Ayuda → Buscar actualizaciones</i>.</sub>
+<sub>Descarga <b>MusicManager-Setup.exe</b> y ábrelo: se instala sin pedir permisos de administrador, con acceso en el menú Inicio. Después se actualiza solo desde <i>Ayuda → Buscar actualizaciones</i>. ¿Prefieres sin instalar? <a href="https://github.com/PandxMax/MusicManager/releases/latest/download/MusicManager-Windows.zip">Versión portable (.zip)</a>.</sub>
 
 <br/>
 
-![Versión](https://img.shields.io/badge/Versi%C3%B3n-2.58-7C5CFF)
+![Versión](https://img.shields.io/badge/Versi%C3%B3n-2.59-7C5CFF)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PyQt6](https://img.shields.io/badge/Interfaz-PyQt6-41CD52?logo=qt&logoColor=white)

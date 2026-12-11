@@ -1016,3 +1016,12 @@ VERSIÓN 2.58
    avanzaba pero no se oía.
  - Nuevo menú Reproducción → Salida de audio, para elegir por dónde suena Music Manager (o dejar «el
    predeterminado de Windows»).
+
+VERSIÓN 2.59
+------------
+ - Nuevo instalador «MusicManager-Setup.exe»: instala el programa sin pedir permisos de administrador,
+   con acceso en el menú Inicio (y en el escritorio si quieres), y aparece en Configuración →
+   Aplicaciones para desinstalarlo. Tus ajustes se conservan.
+ - Si el programa está instalado con el instalador, «Buscar actualizaciones» descarga el instalador nuevo
+   y se actualiza solo, mostrando solo una barra de progreso. La versión portable (.zip) sigue existiendo
+   y se actualiza como antes.
