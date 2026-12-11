@@ -282,6 +282,10 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.key_cache, self.key_worker = {}, None
         self.fill_tech([])
         tb_l.addWidget(chips_w, 1)
+        self.tech_chips = chips_w
+        sp_c = chips_w.sizePolicy()
+        sp_c.setRetainSizeWhenHidden(True)   # modo sencillo: sin datos técnicos, pero 💾 sigue en su sitio (a la derecha)
+        chips_w.setSizePolicy(sp_c)
         self.save_btn = QPushButton("💾")
         self.save_btn.setObjectName("accent")
         self.save_btn.setToolTip("Guardar cambios (Ctrl+S)")
@@ -496,6 +500,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.cover_box, self.cover_px, self._cover_src = cover_box, COVER, None
 
         ai_box = QGroupBox("Reconocer géneros con IA")
+        self.ai_box = ai_box
         av = QVBoxLayout(ai_box)
         self.ai_cfg = QWidget()
         ai = QFormLayout(self.ai_cfg)
@@ -932,6 +937,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             m.addAction("🗑 Eliminar (Supr)", lambda: self.delete_paths(self.selected_all_paths()))
             m.addSeparator()
             tools = m.addMenu(icons.vicon("tools", ctx="menu"), T("Herramientas"))
+            tools.menuAction().setVisible(not self.simple_mode())   # modo sencillo: sin herramientas avanzadas
             for text, fn in (("📊 Espectrograma / calidad" + (" (comparar)" if n > 1 else ""), self.open_spectrum),
                              ("🎚 Ajustes de la canción…", self.open_fx),
                              ("🔄 Convertir formato…", self.convert_selected),
@@ -1171,6 +1177,13 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             self.thumbs.stop()
         except Exception:
             note_quiet()
+        try:
+            import libindex
+            import tagundo
+            libindex.flush()
+            tagundo.cleanup_all()   # las copias para deshacer etiquetas solo valen mientras el programa está abierto
+        except Exception:
+            note_quiet()
         super().closeEvent(e)
 
     # ------------------------------------------------------ Menús y ayuda
@@ -1189,8 +1202,8 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         e.addAction(self.act("✂️ Cortar\tCtrl+X", lambda: self.clip_set("cut")))
         e.addAction(self.act("📋 Copiar\tCtrl+C", lambda: self.clip_set("copy")))
         e.addAction(self.act("📥 Pegar\tCtrl+V", self.paste_here))
-        e.addAction(self.act("↩ Deshacer último mover / renombrar\tCtrl+Alt+Z", self.undo_fs,
-                             "Devuelve a su sitio lo último que moviste o renombraste"))
+        e.addAction(self.act("↩ Deshacer último cambio\tCtrl+Alt+Z", self.undo_fs,
+                             "Deshace lo último: mover, renombrar o guardar etiquetas (título, género, portada, letra…)"))
         e.addSeparator()
         e.addAction(self.act("📋 Copiar metadatos\tCtrl+Shift+C", self.copy_meta,
                              "Copia las etiquetas y la portada de la canción elegida"))
@@ -1221,7 +1234,15 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.act_cc.setChecked(bool(int(self.cfg.value("cover_colors", 1) or 0)))
         v.addAction(self.act_cc)
         v.addSeparator()
+        self.act_simple = self.act("🌱 Modo sencillo", self.set_simple_mode,
+                                   "Deja solo lo básico (editar, portada, letra, guardar y escuchar) y oculta las herramientas avanzadas",
+                                   True)
+        self.act_simple.setChecked(self.simple_mode())
+        v.addAction(self.act_simple)
+        v.addSeparator()
         v.addAction(self.act("🔄 Recargar carpetas", self.reload_all))
+        v.addAction(self.act("🧹 Volver a leer todas las canciones", self.rebuild_index,
+                             "Vacía el índice de la biblioteca y las miniaturas guardadas, y las vuelve a leer de los archivos"))
 
         p = mb.addMenu("&Reproducción")
         p.addAction(self.act("▶ Reproducir / pausa\tEspacio", self.toggle_play))
@@ -1240,6 +1261,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             om.aboutToShow.connect(lambda m=om: self.fill_out_menu(m))
 
         t = mb.addMenu("&Herramientas")
+        self.menu_tools = t
         t.setToolTipsVisible(True)
         groups = [
             ("Audio y calidad", [
@@ -1294,6 +1316,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
                 sub.addAction(self.act(text, fn, tip))
 
         fs = mb.addMenu("&Fuente de etiquetas")
+        self.menu_src = fs
         fs.addAction(self.act("🎼 Buscar en MusicBrainz…", lambda: self.open_tag_source("musicbrainz")))
         fs.addAction(self.act("💿 Buscar en Discogs…", lambda: self.open_tag_source("discogs")))
         fs.addSeparator()
@@ -1319,6 +1342,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         a.addAction(self.act("📋 Registro de errores…", self.open_error_log,
                              "Abre el archivo donde el programa anota los fallos (útil para enviarlo si algo no funciona)"))
         mb.setCornerWidget(self._corner, Qt.Corner.TopRightCorner)
+        self.apply_field_visibility()   # aplica también el modo sencillo (necesita los menús ya creados)
         i18n.set_lang(str(self.cfg.value("lang", "es")))
         self.set_view_mode(str(self.cfg.value("view_mode", "icons") or "icons"), save=False)
         i18n.retranslate(self)

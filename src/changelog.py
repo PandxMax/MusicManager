@@ -1,6 +1,12 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.61', [
+        'Biblioteca con memoria (índice): lo que ya se leyó de cada canción (etiquetas y datos técnicos) se guarda. Volver a abrir carpetas, la biblioteca del reproductor, «Incluir subcarpetas», «Unir carpetas» o «Separar por artista» ya no relee miles de archivos: solo los nuevos o cambiados. Si mueves o renombras una canción se reconoce sin releerla. Las miniaturas guardadas ahora duran un mes (antes una hora).',
+        'Deshacer también las etiquetas: Ctrl+Alt+Z (Edición → Deshacer último cambio) deja título, género, portada, letra y demás como estaban antes del último «Guardar», aunque hayan sido 500 canciones. Se recuerdan los últimos 10 guardados mientras el programa está abierto. El audio nunca se toca.',
+        'Nuevo «Modo sencillo» (Ver → Modo sencillo): deja solo lo básico (carpetas, editar etiquetas, portada, letra, poner género, guardar y escuchar) y oculta herramientas avanzadas, IA, espectro y datos técnicos. Se quita igual.',
+        'Nuevo Ver → «Volver a leer todas las canciones», por si algo se ve raro: vacía el índice y las miniaturas guardadas y lo lee todo de nuevo.',
+    ]),
     ('2.60', [
         'Por dentro: el archivo principal del programa (más de 10 000 líneas) se repartió en archivos por área: árbol de carpetas, archivos, lista, reproductor, editor, IA, herramientas y aplicación. Por fuera todo funciona igual; así es más difícil que arreglar una cosa rompa otra.',
     ]),

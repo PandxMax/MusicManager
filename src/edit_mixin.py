@@ -630,8 +630,12 @@ class EditMixin:
         saved_paths = []
         save_lrc = bool(int(self.cfg.value("save_lrc_v2", 0) or 0))
 
+        import tagundo
+        undo = tagundo.begin(f"Guardar etiquetas de {len(self.pending)} canción(es)")
+
         def write_one(item):
             path, ch = item
+            undo.add(path)   # cómo estaban, para poder deshacerlo con Ctrl+Alt+Z
             sk = set()
             easy = {k: v for k, v in ch.items() if k in EASY_KEYS or k in MB_KEYS}
             if easy:
@@ -675,6 +679,7 @@ class EditMixin:
                 self.chosen.discard(path)
             except Exception as e:
                 errors.append(f"{os.path.basename(path)}: {e}")
+        tagundo.discard_if_empty(undo)
         saved_with_cover = [p for p in saved_paths if os.path.exists(p)]
         self.offer_m4a_rename(saved_with_cover)
         self.refresh_shell([p for p in saved_paths])
@@ -974,9 +979,38 @@ class EditMixin:
         except OSError as e:
             QMessageBox.warning(self, "Error", str(e))
 
+    SIMPLE_HIDDEN = {"discnumber", "comment", "dir"}   # campos que el modo sencillo no enseña
+
+    def simple_mode(self):
+        return bool(int(self.cfg.value("simple_mode", 0) or 0))
+
+    def set_simple_mode(self, on):
+        self.cfg.setValue("simple_mode", 1 if on else 0)
+        if getattr(self, "act_simple", None) is not None and self.act_simple.isChecked() != bool(on):
+            self.act_simple.blockSignals(True)
+            self.act_simple.setChecked(bool(on))
+            self.act_simple.blockSignals(False)
+        self.apply_field_visibility()
+        self.statusBar().showMessage(T("Modo sencillo activado: solo lo básico. Se quita en Ver → Modo sencillo.") if on
+                                     else T("Modo sencillo desactivado: se ven todas las herramientas."))
+
     def apply_field_visibility(self):
         hidden = {x for x in str(self.cfg.value("hidden_fields", "") or "").split(",") if x}
+        simple = self.simple_mode()
+        if simple:
+            hidden |= self.SIMPLE_HIDDEN
         for k, (lb, le) in self.field_widgets.items():
             lb.setVisible(k not in hidden)
             le.setVisible(k not in hidden)
         self.tech_bar.setVisible("tech" not in hidden)
+        # modo sencillo: fuera lo avanzado (la fila de datos técnicos, la IA, el espectro y los menús de herramientas)
+        for w_ in (getattr(self, "tech_chips", None), getattr(self, "btn_ai_meta", None), getattr(self, "btn_spec", None),
+                   getattr(self, "btn_ai", None), getattr(self, "sug_label", None), getattr(self, "sug_list", None),
+                   getattr(self, "btn_chat", None)):
+            if w_ is not None:
+                w_.setVisible(not simple)
+        if getattr(self, "ai_box", None) is not None:
+            self.ai_box.setTitle("Poner género" if simple else "Reconocer géneros con IA")
+        for m_ in (getattr(self, "menu_tools", None), getattr(self, "menu_src", None)):
+            if m_ is not None:
+                m_.menuAction().setVisible(not simple)

@@ -1580,6 +1580,99 @@ try:
     import faulthandler; faulthandler.cancel_dump_traceback_later()
 except Exception:
     print("FALLO muchos", ascii(traceback.format_exc()), flush=True)
+# ---------------- índice de la biblioteca y deshacer etiquetas guardadas
+try:
+    import libindex, tagundo, imageio_ffmpeg, subprocess as _sp, core as _cc
+    ud = os.path.join(root, "Deshacer")
+    os.makedirs(ud, exist_ok=True)
+    img = QImage(300, 300, QImage.Format.Format_RGB32)
+    img.fill(QColor("#c03030"))
+    ba = QByteArray(); bf = QBuffer(ba); bf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(bf, "JPG", 90)
+    cover = bytes(ba)
+    fmts = {"mp3": ["-c:a", "libmp3lame"], "flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac"], "ogg": ["-c:a", "libvorbis"],
+            "opus": ["-c:a", "libopus"]}
+    files = []
+    for ext, codec in fmts.items():
+        fp = os.path.join(ud, f"Prueba {ext}.{ext}")
+        _sp.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=2", *codec,
+                 "-metadata", "title=Original", "-metadata", "genre=Rock", "-y", fp], check=True)
+        mm.write_extra(fp, "letra vieja", cover)
+        files.append(fp)
+    before = {fp: (mm.read_tags(fp)["title"], mm.read_tags(fp)["genre"], bool(mm.inspect_file(fp).get("cover")),
+                   mm.inspect_file(fp).get("lyrics")) for fp in files}
+    print("deshacer antes:", ascii(before), flush=True)
+    assert all(v[0] == "Original" and v[2] for v in before.values())
+    w.load_folder(ud)
+    wait(800)
+    for fp in files:
+        w.pending[fp] = {"title": "Cambiado", "genre": "", "_cover": b"", "lyrics": "letra nueva"}
+    w.save_all()
+    wait(800)
+    mid = {fp: (mm.read_tags(fp)["title"], mm.read_tags(fp)["genre"], bool(mm.inspect_file(fp).get("cover")))
+           for fp in files}
+    print("deshacer tras guardar:", ascii(mid), flush=True)
+    assert all(v[0] == "Cambiado" and not v[2] for v in mid.values())
+    w.undo_fs()
+    wait(800)
+    after = {fp: (mm.read_tags(fp)["title"], mm.read_tags(fp)["genre"], bool(mm.inspect_file(fp).get("cover")),
+                  mm.inspect_file(fp).get("lyrics")) for fp in files}
+    print("deshacer después:", ascii(after), flush=True)
+    for fp in files:
+        assert after[fp][:3] == before[fp][:3], fp
+        assert (after[fp][3] or "").strip() == (before[fp][3] or "").strip(), fp
+    # el audio sigue sonando igual (duración intacta)
+    print("deshacer duraciones:", [mm.tech_info(fp).get("dur") for fp in files], flush=True)
+    # índice: segunda lectura sin abrir el archivo, y un archivo movido se reconoce
+    libindex.flush()
+    big = os.path.join(root, "MuchosCopia")
+    many = [os.path.join(big, n) for n in sorted(os.listdir(big))]
+    t0 = time.perf_counter(); [mm.read_tags(p) for p in many]; t1 = time.perf_counter()
+    [mm.read_tags(p) for p in many]; t2 = time.perf_counter()
+    print(f"indice: 1a lectura {t1 - t0:.3f}s, 2a {t2 - t1:.3f}s, en indice {libindex.count()}", flush=True)
+    calls = []
+    real = _cc.read_tags_file
+    def spy(p):
+        calls.append(p)
+        return real(p)
+    _cc.read_tags_file = spy
+    longf = os.path.join(ud, "larga.flac")   # una canción de verdad pesa varios MB (las muy pequeñas no se reconocen al moverlas)
+    _sp.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=d=8", "-c:a", "flac",
+             "-metadata", "title=Original", "-y", longf], check=True)
+    mm.read_tags(longf)
+    calls.clear()
+    mv = os.path.join(ud, "Sub", "movida.flac")
+    os.makedirs(os.path.dirname(mv), exist_ok=True)
+    shutil.move(longf, mv)
+    t = mm.read_tags(mv)
+    print("indice movida:", ascii(t.get("title")), "lecturas:", len(calls), flush=True)
+    assert t.get("title") == "Original" and not calls
+    mm.write_tags(mv, {"title": "Tras mover"})
+    print("indice tras guardar:", ascii(mm.read_tags(mv).get("title")), "lecturas:", len(calls), flush=True)
+    assert mm.read_tags(mv).get("title") == "Tras mover" and len(calls) == 1
+    _cc.read_tags_file = real
+except Exception:
+    print("FALLO deshacer/indice", ascii(traceback.format_exc()), flush=True)
+# ---------------- modo sencillo
+try:
+    w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte")) if os.path.isdir(os.path.join(root, "Synthpop", "Aurora Norte")) else None
+    wait(600)
+    if w.list.count():
+        w.list.setCurrentRow(0); w.list.item(0).setSelected(True)
+    wait(400)
+    w.act_simple.trigger()
+    wait(600)
+    print("sencillo:", w.simple_mode(), "herramientas visibles:", w.menu_tools.menuAction().isVisible(),
+          "chips:", w.tech_chips.isVisible(), "comentario:", w.field_widgets["comment"][1].isVisible(),
+          "guardar:", w.save_btn.isVisible(), "ia:", w.btn_ai.isVisible(), flush=True)
+    assert w.simple_mode() and not w.menu_tools.menuAction().isVisible() and not w.tech_chips.isVisible()
+    assert w.save_btn.isVisible() and w.inputs["title"].isVisible()
+    shot(w, "17_modo_sencillo")
+    w.act_simple.trigger()
+    wait(400)
+    assert not w.simple_mode() and w.menu_tools.menuAction().isVisible() and w.tech_chips.isVisible()
+    print("sencillo quitado ok", flush=True)
+except Exception:
+    print("FALLO sencillo", ascii(traceback.format_exc()), flush=True)
 w.set_theme("light")
 wait(1200)
 shot(w, "10_principal_claro")

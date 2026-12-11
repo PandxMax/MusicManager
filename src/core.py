@@ -20,6 +20,7 @@ import mutagen
 import i18n
 import icons
 import thumbs
+import libindex
 import i18n_more
 from i18n import tr as T
 from mutagen.mp3 import MP3
@@ -125,24 +126,31 @@ def find_folder_image(d):
 
 # ------------------------------------------------------------------ Metadatos
 def read_tags(path):
-    tags = {k: "" for k in EASY_KEYS}
+    """Etiquetas básicas. Se toman del índice de la biblioteca si la canción no cambió (mucho más rápido)."""
     try:
-        f = mutagen.File(path, easy=True)
-        if f is not None and f.tags:
-            for k in tags:
-                try:
-                    v = f.tags.get(k)
-                except Exception:
-                    v = None
-                if v:
-                    tags[k] = str(v[0])
-    except Exception:
+        return dict(libindex.get_tags(path, read_tags_file))
+    except Exception:   # no se pudo leer (archivo ocupado, dañado…): vacío y sin guardarlo en el índice
         note_quiet()
+        return {k: "" for k in EASY_KEYS}
+
+
+def read_tags_file(path):
+    tags = {k: "" for k in EASY_KEYS}
+    f = mutagen.File(path, easy=True)
+    if f is not None and f.tags:
+        for k in tags:
+            try:
+                v = f.tags.get(k)
+            except Exception:
+                v = None
+            if v:
+                tags[k] = str(v[0])
     return tags
 
 
 def _save(f):
     """Guarda. Los MP3 van en ID3v2.3 + UTF-16: es lo que el Explorador de Windows entiende para mostrar la portada."""
+    libindex.forget(getattr(f, "filename", None))
     if isinstance(f, MP3) or type(f).__name__ == "EasyMP3":
         f.save(v2_version=3)
     else:
@@ -271,7 +279,7 @@ def tech_info(path):
     if e is not None and e[0] == m:
         TECH_MEM[path] = (m, e[1], now)
         return e[1]
-    info = _tech(path, m)
+    info = libindex.get_tech(path, lambda p_: _tech(p_, m))
     TECH_MEM[path] = (m, info, now)
     return info
 
@@ -288,7 +296,7 @@ def tech_compute(path):
         m = os.path.getmtime(path)
     except OSError:
         m = 0
-    return [m, _tech(path, m)]
+    return [m, libindex.get_tech(path, lambda p_: _tech(p_, m))]
 
 
 def inspect_file(path):

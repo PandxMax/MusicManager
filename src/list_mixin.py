@@ -315,10 +315,36 @@ class ListMixin:
             if it is not None and it.data(PATH_ROLE) == f:
                 it.setIcon(icon)
 
+    def rebuild_index(self):
+        """Por si algo se ve raro: olvida todo lo guardado (índice y miniaturas) y lo vuelve a leer."""
+        import libindex
+        q = QMessageBox.question(self, T("Volver a leer todas las canciones"), T(
+            "Se vaciará el índice de la biblioteca y las miniaturas guardadas. Las canciones se volverán a leer de "
+            "los archivos (la primera vez irá algo más lento).\n\n¿Seguir?"))
+        if q != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.thumbs.request(self.gen, [])
+        except Exception:
+            note_quiet()
+        libindex.clear()
+        thumbs.clear_all()
+        TECH_MEM.clear()
+        self.meta.clear()
+        self.tags_cache.clear()
+        self.reload_all()
+        self.statusBar().showMessage(T("Índice vaciado: las canciones se están volviendo a leer."))
+
     def clean_thumbs(self):
-        """Borra (en segundo plano) las miniaturas guardadas que no se usaron en la última hora."""
+        """Borra (en segundo plano) las miniaturas que no se usaron en el último mes y guarda el índice pendiente."""
         import threading
-        threading.Thread(target=thumbs.cleanup, daemon=True).start()
+        import libindex
+
+        def work():
+            thumbs.cleanup()
+            libindex.flush()
+            libindex.prune()
+        threading.Thread(target=work, daemon=True).start()
 
     def selected_paths(self):
         return [i.data(PATH_ROLE) for i in self.list.selectedItems() if i.data(KIND_ROLE) != "dir"]

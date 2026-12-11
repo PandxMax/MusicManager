@@ -3,12 +3,12 @@
 - Se generan en un hilo aparte, así la ventana nunca se traba mientras cargan.
 - Se guardan en una carpeta de caché para que volver a una carpeta sea instantáneo.
 - La clave incluye fecha y tamaño del archivo: si la canción cambia, se genera de nuevo.
-- Cada hora se borran las miniaturas que no se han usado en la última hora (para no ocupar espacio)."""
+- Cada hora se borran las miniaturas que no se han usado en el último mes (para no ocupar espacio)."""
 import os, json, time, hashlib, threading, shutil
 from PyQt6.QtCore import QThread, pyqtSignal, Qt, QStandardPaths
 from PyQt6.QtGui import QImage
 
-MAX_AGE = 3600          # segundos sin usarse antes de borrarse
+MAX_AGE = 30 * 86400   # segundos sin usarse antes de borrarse (un mes: volver a una carpeta es instantáneo)
 VERSION = "1"           # cambia si cambia el formato de la caché
 
 
@@ -30,7 +30,7 @@ def key_of(path):
 
 
 def cleanup(max_age=MAX_AGE):
-    """Borra las miniaturas que no se usaron en la última hora. Devuelve cuántas borró."""
+    """Borra las miniaturas que no se usaron en el último mes. Devuelve cuántas borró."""
     d = cache_dir()
     now, n = time.time(), 0
     try:
@@ -49,7 +49,9 @@ def cleanup(max_age=MAX_AGE):
 
 
 def clear_all():
-    shutil.rmtree(cache_dir(), ignore_errors=True)
+    d = cache_dir()
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)   # el hilo de miniaturas sigue guardando aquí
 
 
 class ThumbWorker(QThread):

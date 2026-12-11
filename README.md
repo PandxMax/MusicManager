@@ -16,7 +16,7 @@
 
 <br/>
 
-![Versión](https://img.shields.io/badge/Versi%C3%B3n-2.60-7C5CFF)
+![Versión](https://img.shields.io/badge/Versi%C3%B3n-2.61-7C5CFF)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PyQt6](https://img.shields.io/badge/Interfaz-PyQt6-41CD52?logo=qt&logoColor=white)
@@ -191,7 +191,7 @@ Dentro de `src/`, la ventana principal está repartida por áreas:
 | `tools_mixin.py` | Menú Herramientas |
 | `app_mixin.py` | Actualizaciones, idioma, ajustes y ayuda |
 
-Las herramientas grandes tienen su propio archivo (`spectro.py`, `convert.py`, `miniplayer.py`, `merge_folders.py`…).
+Las herramientas grandes tienen su propio archivo (`spectro.py`, `convert.py`, `miniplayer.py`, `merge_folders.py`…). `libindex.py` guarda lo leído de cada canción (índice de la biblioteca) y `tagundo.py` permite deshacer etiquetas ya guardadas.
 
 ---
 

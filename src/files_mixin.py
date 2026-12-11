@@ -109,14 +109,20 @@ class FilesMixin:
         """Guarda (dónde está ahora, dónde estaba) de lo último que se movió o renombró."""
         pairs = [(a, b) for a, b in pairs if a != b]
         if pairs:
-            self.fs_undo.append((label, pairs))
+            self.fs_undo.append((label, pairs, time.time()))
             del self.fs_undo[:-20]
 
     def undo_fs(self):
-        if not self.fs_undo:
-            self.statusBar().showMessage(T("No hay nada que deshacer (solo se pueden deshacer movimientos y renombrados)."))
+        """Ctrl+Alt+Z: deshace lo último que se hizo, ya sea mover/renombrar o guardar etiquetas."""
+        import tagundo
+        t_tags = tagundo.latest_time()
+        t_fs = self.fs_undo[-1][2] if self.fs_undo and len(self.fs_undo[-1]) > 2 else (0 if self.fs_undo else None)
+        if t_tags is None and t_fs is None:
+            self.statusBar().showMessage(T("No hay nada que deshacer."))
             return
-        label, pairs = self.fs_undo.pop()
+        if t_tags is not None and (t_fs is None or t_tags >= t_fs):
+            return self.undo_tags()
+        label, pairs = self.fs_undo.pop()[:2]
         self.release_if([a for a, _ in pairs])
         ok, errors = 0, []
         for now, before in reversed(pairs):
@@ -140,6 +146,48 @@ class FilesMixin:
         self.current_dir = cd
         self.after_fs_change()
         self.statusBar().showMessage(T(f"Deshecho: {label} ({ok} elemento(s) devueltos a su sitio)."))
+        if errors:
+            QMessageBox.warning(self, T("No se pudo deshacer todo"), "\n".join(errors[:20]))
+
+    def undo_tags(self):
+        """Deja las etiquetas (y portada y letra) como estaban antes del último «Guardar»."""
+        import tagundo
+        import libindex
+        g = tagundo.pop()
+        if g is None:
+            return
+        paths = list(g.items)
+        if any(self.pending.get(p) for p in paths):
+            q = QMessageBox.question(self, T("Deshacer"), T(
+                "Algunas de esas canciones tienen cambios sin guardar (en naranja). Al deshacer se pierden.\n\n¿Seguir?"))
+            if q != QMessageBox.StandardButton.Yes:
+                with tagundo._lock:
+                    tagundo._groups.append(g)
+                return
+        self.release_if(paths)
+        try:
+            self.thumbs.request(self.gen, [])
+        except Exception:
+            note_quiet()
+        from core import _save
+        if len(paths) >= 6:   # muchas: en segundo plano con barra de progreso
+            res = self.run_batch(f"Deshaciendo {len(paths)} canciones…", list(g.items.items()),
+                                 lambda it: tagundo.undo_one(it, _save))
+            g.drop()
+            ok = sum(1 for _it, _r, err in res if err is None)
+            errors = [f"{os.path.basename(it[0])}: {err}" for it, _r, err in res if err is not None]
+        else:
+            ok, errors = tagundo.undo_group(g, _save)
+        for p in paths:
+            libindex.forget(p)
+            self.pending.pop(p, None)
+            self.meta.pop(p, None)
+            self.tags_cache.pop(p, None)
+            TECH_MEM.pop(p, None)
+        self.refresh_shell(paths)
+        if self.current_dir:
+            self.load_folder(self.current_dir, select=self.selected_paths() or None)
+        self.statusBar().showMessage(T(f"Deshecho: {g.label} ({ok} canción(es) con sus etiquetas de antes)."))
         if errors:
             QMessageBox.warning(self, T("No se pudo deshacer todo"), "\n".join(errors[:20]))
 
