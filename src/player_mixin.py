@@ -360,15 +360,38 @@ class PlayerMixin:
             self.apply_cover_colors(None)
 
     def apply_cover_colors(self, data):
-        """Tiñe el programa con el color de la portada que suena (si la opción está activa)."""
+        """Tiñe el reproductor (la barra de abajo) con el color de la portada que suena, si la opción está activa.
+        Antes se teñía todo el programa (botones de los diálogos, carpeta elegida, pestañas…) y quedaba desordenado:
+        ahora el resto conserva tu color de acento. Los reproductores grandes ya pintan su fondo con la portada."""
         if not int(self.cfg.value("cover_colors", 1) or 0):
             data = None
         col = dominant_color(data, self.theme == "dark") if data else None
-        col = col or (self.accent or None)
         if col == getattr(self, "_cur_tint", "x"):
             return
         self._cur_tint = col
-        apply_theme(QApplication.instance(), self.theme, col)
+        self.tint_player(col)
+
+    def tint_player(self, col):
+        """col = color (#rrggbb) para el botón de reproducir, la barra de avance, la onda y el disco; None = el de siempre."""
+        for w in (getattr(self, "player_bar", None), getattr(self, "wide_viz", None)):
+            if w is None:
+                continue
+            if not col:
+                w.setPalette(QPalette())
+                w.setStyleSheet("")
+                continue
+            c = QColor(col)
+            pal = w.palette()
+            for grp in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+                pal.setColor(grp, QPalette.ColorRole.Highlight, c)
+            w.setPalette(pal)
+            hov = c.lighter(125).name()
+            w.setStyleSheet(
+                f"QPushButton#playbtn {{ background: {c.name()}; }} QPushButton#playbtn:hover {{ background: {hov}; }}"
+                f"QSlider::sub-page:horizontal {{ background: {c.name()}; }}"
+                f"QSlider::handle:horizontal {{ border-color: {c.name()}; }}")
+            for ch in w.findChildren(QWidget):
+                ch.update()
 
     def toggle_cover_colors(self, on):
         self.cfg.setValue("cover_colors", 1 if on else 0)

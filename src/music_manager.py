@@ -559,6 +559,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         rightlow = QWidget()
         rv = QVBoxLayout(rightlow)
         rv.setContentsMargins(4, 0, 0, 0)
+        self.rightlow_lay = rv   # abajo deja sitio al botón redondo (☰) para que no tape «Poner» ni «Pegar»
         rv.setSpacing(4)
         tabs_row = QHBoxLayout()
         tabs_row.setSpacing(6)
@@ -833,7 +834,14 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         # esconde (ahí ya está «Cola»), en vez de quedar flotando en medio de la ventana
         panel_open = mob is not None and mob.isVisible()
         self.pl_fab.move(c.width() - self.pl_fab.width() - 16, c.height() - self.pl_fab.height() - 12)
-        self.pl_fab.setVisible(not panel_open and self.player_bar.isVisible())
+        fab_on = not panel_open and self.player_bar.isVisible()
+        self.pl_fab.setVisible(fab_on)
+        rl = getattr(self, "rightlow_lay", None)
+        if rl is not None:
+            m_ = rl.contentsMargins()
+            want = self.pl_fab.height() + 14 if fab_on else 0
+            if m_.bottom() != want:
+                rl.setContentsMargins(m_.left(), m_.top(), m_.right(), want)
         if self.pl_panel.isVisible():
             self.pl_panel.raise_()
         self.pl_fab.raise_()
@@ -985,11 +993,11 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.retint()
 
     def retint(self):
-        self._cur_tint = self.accent or None
+        """Tras cambiar tema o acento: el reproductor vuelve a tomar el color de la portada que suena (o el normal)."""
+        self._cur_tint = "x"
         p = self.playing_path
-        if p and self.player is not None and self.player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
-            self._cur_tint = "x"
-            self.apply_cover_colors(self.cover_data_of(p))
+        playing = p and self.player is not None and self.player.playbackState() != QMediaPlayer.PlaybackState.StoppedState
+        self.apply_cover_colors(self.cover_data_of(p) if playing else None)
 
     def show_right_tab(self, i):
         self.act_lyr.blockSignals(True)
@@ -1227,7 +1235,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         v.addAction(self.act_orient)
         v.addAction(self.act_lyr)
         self.act_cc = self.act("🎨 Colores según la portada", self.toggle_cover_colors,
-                               "El programa toma el color de la portada de la canción que suena", True)
+                               "El reproductor de abajo toma el color de la portada de la canción que suena (el resto conserva tu color)", True)
         self.act_cc.setChecked(bool(int(self.cfg.value("cover_colors", 1) or 0)))
         v.addAction(self.act_cc)
         v.addSeparator()
@@ -1369,6 +1377,10 @@ if __name__ == "__main__":
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MusicManager.App")
         except Exception:
             note_quiet()
+    if not os.environ.get("QT_SCALE_FACTOR"):   # pantallas grandes: todo un poco más grande (Ajustes → Apariencia)
+        _f = ui_scale_factor()
+        if abs(_f - 1.0) > 0.01:
+            os.environ["QT_SCALE_FACTOR"] = f"{_f:.2f}"
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Music Manager")
     i18n.install_hooks()

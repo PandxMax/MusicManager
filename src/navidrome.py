@@ -321,6 +321,8 @@ class NavidromeDialog(QDialog):
         self.check_tree.setHeaderLabels([T("Problema / canción"), T("Detalle")])
         self.check_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.check_tree.itemDoubleClicked.connect(self.open_item)
+        from emptyhint import empty_hint
+        empty_hint(self.check_tree, "Pulsa «Revisar esta carpeta» para ver qué se verá mal en Navidrome.")
         v.addWidget(self.check_tree, 1)
         self.check_status = QLabel("")
         v.addWidget(self.check_status)
@@ -391,6 +393,8 @@ class NavidromeDialog(QDialog):
         self.stats_tree = QTreeWidget()
         self.stats_tree.setHeaderLabels([T("Título / álbum"), T("Intérprete"), T("Reproducciones")])
         self.stats_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        from emptyhint import empty_hint
+        empty_hint(self.stats_tree, "Pulsa «Cargar desde Navidrome» para ver tus canciones más escuchadas.")
         self.stats_tree.itemDoubleClicked.connect(self.find_local)
         v.addWidget(self.stats_tree, 1)
         self.stats_status = QLabel(T("Doble clic en una canción para buscarla en el programa."))

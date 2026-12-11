@@ -319,6 +319,7 @@ class EditMixin:
             self.cover_lbl.clear()
             self.cover_lbl.setText("Selecciona una canción")
             self.info_lbl.setText("")
+            self.info_lbl.hide()   # vacía se veía como un cuadradito gris suelto bajo la portada
             self.status_lbl.setText("")
             self.lyrics.setPlainText("")
             self.lyrics.setEnabled(False)

@@ -1003,12 +1003,21 @@ class LibraryPage(QWidget):
         return t
 
     def groups(self, idx):
-        out = {}
+        """Canciones por artista (idx 1) o género (idx 3). «Bunbury» y «BUNBURY» son el mismo: se juntan sin mirar
+        mayúsculas y se muestra la forma más usada (si empatan, la que no va toda en mayúsculas)."""
+        buckets, spell = {}, {}
         for f in self.files:
             val = self.info(f)[idx].strip()
             names = [x.strip() for x in re.split(r"[;,]", val) if x.strip()] if idx == 3 else [val]
             for nm in names or [""]:
-                out.setdefault(nm, []).append(f)
+                k = " ".join(nm.casefold().split())
+                buckets.setdefault(k, []).append(f)
+                cnt = spell.setdefault(k, {})
+                cnt[nm] = cnt.get(nm, 0) + 1
+        out = {}
+        for k, files in buckets.items():
+            best = max(spell[k].items(), key=lambda kv: (kv[1], not kv[0].isupper(), kv[0]))[0]
+            out[best] = files
         return out
 
     # ------------------------------------------------------------ navegación

@@ -1054,3 +1054,19 @@ VERSIÓN 2.62
    diseño antiguo del reproductor «celular», que seguía creándose escondido detrás del nuevo y
    escuchando cada movimiento de la canción. Por fuera todo se ve y funciona igual; el programa arranca
    con un poco menos de trabajo.
+
+VERSIÓN 2.63
+------------
+ - Pantallas grandes: letras, iconos y botones se agrandan solos según el tamaño de la pantalla (en
+   1440 px o 4K ya no se ve todo diminuto). Se puede elegir a mano en Ajustes → Apariencia → «Tamaño de
+   letra y botones» (100 %, 115 %, 130 %, 150 %).
+ - «Colores según la portada» ahora tiñe solo el reproductor (botón de reproducir, barra, onda y
+   disco). El resto del programa (diálogos, carpeta elegida, pestañas, la bienvenida) mantiene tu color
+   de acento, así todo se ve ordenado.
+ - Arreglos visuales: el botón redondo ☰ ya no tapa «Poner» ni «Pegar»; los datos técnicos (formato,
+   bitrate, frecuencia…) se acortan para caber enteros en vez de salir cortados con «…»; desapareció el
+   cuadradito gris bajo la portada vacía y el bloque raro en la lista de Ajustes.
+ - Detalles: la carpeta elegida se resalta en toda la fila; las tablas vacías (Emparejar álbum, Géneros
+   en lote, Repetidas, Unir carpetas, Navidrome) dicen qué pulsar; en la biblioteca «Bunbury» y
+   «BUNBURY» son el mismo artista; al guardar muchas canciones se ve «12 / 20 · nombre»; Ajustes →
+   General y Apariencia ordenados en tarjetas (con el modo sencillo también ahí).

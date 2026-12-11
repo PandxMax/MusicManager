@@ -565,8 +565,10 @@ QSpinBox:focus, QDoubleSpinBox:focus { border-color: @accent; }
 QTreeView { show-decoration-selected: 1; }
 QTreeView::branch:selected { background: @accent; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
 QTreeView::item:selected { border-top-left-radius: 0px; border-bottom-left-radius: 0px; }
-QTreeWidget#settingsnav { padding: 6px; }
+QTreeWidget#settingsnav { padding: 6px; show-decoration-selected: 0; }
 QTreeWidget#settingsnav::item { padding: 7px 8px; border-radius: 8px; }
+QTreeWidget#settingsnav::item:selected { border-radius: 8px; }
+QTreeWidget#settingsnav::branch, QTreeWidget#settingsnav::branch:selected { background: transparent; }
 QLabel#menuhead { color: @muted; font-size: 10px; font-weight: 700; padding: 6px 12px 3px 12px; }
 QRubberBand { background: @accent_soft; border: 1px solid @accent; border-radius: 6px; }
 QLabel#dlgtitle { font-size: 17px; font-weight: 700; }
@@ -888,6 +890,49 @@ def short_name(name, limit=46):
     if len(name) > limit:
         name = name[:limit - 14] + "…" + name[-13:]
     return re.sub(r"([_\-.])", "\\1\u200b", name)
+
+
+def screen_logical_height():
+    """Alto de la pantalla principal en píxeles «de Windows» (ya con el escalado 125 %, 150 %… aplicado).
+    Se mira antes de abrir la ventana, por eso se pregunta a Windows directamente. None si no se sabe."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import winreg
+        u, g = ctypes.windll.user32, ctypes.windll.gdi32
+        dc = u.GetDC(0)
+        phys = g.GetDeviceCaps(dc, 117)   # DESKTOPVERTRES: alto real de la pantalla
+        u.ReleaseDC(0, dc)
+        dpi = 96
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics") as k:
+                dpi = int(winreg.QueryValueEx(k, "AppliedDPI")[0]) or 96
+        except OSError:
+            pass
+        return phys * 96 / dpi if phys > 0 else None
+    except Exception:
+        return None
+
+
+UI_SCALES = [("auto", "Automático (según la pantalla)"), ("1", "100 %"), ("1.15", "115 %"), ("1.3", "130 %"),
+             ("1.5", "150 %")]
+
+
+def ui_scale_factor(choice=None):
+    """Cuánto agrandar letras, iconos y botones. «auto»: igual hasta 1080 px de alto; en pantallas más grandes
+    (1440 px, 4K…) crece poco a poco hasta 135 %, para que nada se vea diminuto."""
+    if choice is None:
+        choice = str(QSettings("MusicManager", "MusicManager").value("ui_scale", "auto") or "auto")
+    if choice != "auto":
+        try:
+            return max(0.8, min(2.0, float(choice)))
+        except ValueError:
+            pass
+    h = screen_logical_height()
+    if not h or h <= 1100:
+        return 1.0
+    return round(min(1.35, 1 + (h - 1080) * 0.15 / 360), 2)
 
 
 def error_log_path():

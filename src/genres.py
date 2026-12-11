@@ -252,6 +252,8 @@ class BatchGenresDialog(QDialog):
         self.tree.setHeaderLabels([T("Álbum / canción"), T("Intérprete"), "#", T("Género actual"), T("Género nuevo"), T("Fuente")])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
+        from emptyhint import empty_hint
+        empty_hint(self.tree, "Pulsa «Buscar» para ver los álbumes y qué género tienen ahora.")
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setSortingEnabled(True)
         hd = self.tree.header()

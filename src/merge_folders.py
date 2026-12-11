@@ -151,6 +151,8 @@ class MergeFoldersDialog(QDialog):
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.tb.verticalHeader().setVisible(False)
         self.tb.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        from emptyhint import empty_hint
+        empty_hint(self.tb, "Elige arriba la carpeta de artistas y tu biblioteca por géneros: aquí verás qué pasará con cada artista.")
         v.addWidget(self.tb, 1)
         self.status = QLabel("")
         self.status.setWordWrap(True)

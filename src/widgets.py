@@ -83,9 +83,32 @@ class ChipLabel(QLabel):
         super().resizeEvent(e)
         self._fit()
 
+    SHORT = ((" kbps", "k"), (" kHz", "k"), ("MPEG-1 L3", "L3"), ("MPEG-2 L3", "L3"),
+             ("MPEG-2.5 L3", "L3"), ("ID3v", "v"), ("Estéreo", "Est."), ("Stereo", "St."), ("Joint stereo", "JS"),
+             ("Sin etiquetas", "—"), ("‹varios›", "‹…›"), ("<varios>", "‹…›"), ("‹various›", "‹…›"))
+
+    @classmethod
+    def shorten(cls, text):
+        """«MPEG-1 L3» → «L3», «44.1 kHz» → «44.1k», «Abm · 1A» → «1A»…: lo mismo en menos sitio."""
+        for a, b in cls.SHORT:
+            text = text.replace(a, b)
+        if " · " in text:   # tonalidad «Abm · 1A»: se queda la notación corta
+            text = text.split(" · ")[-1]
+        return text
+
     def _fit(self):
+        """Si no cabe entero: primero la forma corta, luego sin el iconito y, solo al final, con «…»."""
         w = max(10, self.width() - 18)
-        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, w))
+        fm = self.fontMetrics()
+        full = self._full
+        icon, _, rest = full.partition(" ")
+        has_icon = bool(rest) and not any(c.isalnum() for c in icon)
+        short_rest = self.shorten(rest) if has_icon else self.shorten(full)
+        for cand in (full, (icon + " " + short_rest) if has_icon else short_rest, short_rest):
+            if fm.horizontalAdvance(cand) <= w:
+                super().setText(cand)
+                return
+        super().setText(fm.elidedText(short_rest, Qt.TextElideMode.ElideRight, w))
 
 
 class CoverChooser(QDialog):
@@ -755,6 +778,15 @@ class FolderTree(ClickGuard, QTreeWidget):
         self._ds_timer.setInterval(30)
         self._ds_timer.timeout.connect(self._ds_tick)
         self.setItemDelegate(TreeEditDelegate(self))
+
+    def viewportEvent(self, e):
+        # la columna mide al menos lo que el árbol: la carpeta elegida se resalta en toda la fila (como en la lista),
+        # no solo hasta donde acaba el nombre más largo. Con nombres más largos sigue saliendo la barra horizontal.
+        if e.type() == QEvent.Type.Resize:
+            w = self.viewport().width()
+            if w > 0 and self.header().minimumSectionSize() != w:
+                self.header().setMinimumSectionSize(w)
+        return super().viewportEvent(e)
 
     # ---- sombrear varias carpetas (arrastrando hacia arriba/abajo desde una no elegida) o arrastrarlas
     def mousePressEvent(self, e):

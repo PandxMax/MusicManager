@@ -1652,6 +1652,15 @@ try:
     _cc.read_tags_file = real
 except Exception:
     print("FALLO deshacer/indice", ascii(traceback.format_exc()), flush=True)
+# ---------------- estética 2.63
+try:
+    print("escala:", mm.screen_logical_height(), mm.ui_scale_factor(), mm.ui_scale_factor("1.3"), flush=True)
+    ch = mm.ChipLabel(); ch.resize(70, 28); ch.set_full("🧩 MPEG-1 L3"); print("chip corto:", ascii(ch.text()), flush=True)
+    ch.resize(300, 28); ch.set_full("🧩 MPEG-1 L3"); print("chip ancho:", ascii(ch.text()), flush=True)
+    print("arbol: columna", w.tree.header().sectionSize(0), "visor", w.tree.viewport().width(), flush=True)
+    print("fab:", w.pl_fab.isVisible(), "margen abajo:", w.rightlow_lay.contentsMargins().bottom(), flush=True)
+except Exception:
+    print("FALLO estetica", ascii(traceback.format_exc()), flush=True)
 # ---------------- modo sencillo
 try:
     w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte")) if os.path.isdir(os.path.join(root, "Synthpop", "Aurora Norte")) else None

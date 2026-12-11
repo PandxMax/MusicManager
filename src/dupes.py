@@ -162,6 +162,8 @@ class DupesDialog(QDialog):
         for c in range(1, 5):
             self.tree.header().setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemDoubleClicked.connect(self.open_item)
+        from emptyhint import empty_hint
+        empty_hint(self.tree, "Pulsa «Buscar» para encontrar canciones repetidas.")
         self.tree.itemChanged.connect(lambda *_: self.update_count())
         v.addWidget(self.tree, 1)
         self.status = QLabel("Pulsa «Buscar». Se marcarán solas las copias de peor calidad; la mejor de cada grupo queda sin marcar.")

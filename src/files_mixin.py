@@ -94,7 +94,19 @@ class FilesMixin:
         dlg.setMinimumDuration(400)
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
-        w.step.connect(dlg.setValue)
+        n = len(items)
+
+        def name_of(it):
+            x = it[0] if isinstance(it, (tuple, list)) and it else it
+            nm = os.path.basename(x) if isinstance(x, str) else ""
+            return nm if len(nm) <= 60 else nm[:57] + "…"
+
+        def on_step(i):   # «12 de 20 · Canción.mp3»: se ve que avanza y en qué va
+            dlg.setValue(i)
+            nxt = name_of(items[i]) if i < n else ""
+            dlg.setLabelText(T(title) + "\n" + f"{min(i + 1, n)} / {n}" + (f" · {nxt}" if nxt else ""))
+        w.step.connect(on_step)
+        on_step(0)
         loop = QEventLoop()
         w.finished.connect(loop.quit)
         w.start()

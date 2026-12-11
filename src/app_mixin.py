@@ -74,6 +74,12 @@ class AppMixin:
         outer.addLayout(body, 1)
         nav = QTreeWidget()
         nav.setObjectName("settingsnav")
+        # sin flechitas ni zona de rama: la opción elegida es solo una píldora redondeada (antes salía un bloque
+        # cuadrado pegado a la izquierda). Los subapartados quedan siempre a la vista.
+        nav.setRootIsDecorated(False)
+        nav.setItemsExpandable(False)
+        nav.setStyleSheet("QTreeView { show-decoration-selected: 0; } "
+                          "QTreeView::branch, QTreeView::branch:selected, QTreeView::branch:hover { background: transparent; }")
         nav.setHeaderHidden(True)
         nav.setFixedWidth(210)
         nav.setIndentation(14)
@@ -105,6 +111,25 @@ class AppMixin:
             lay.addStretch(1)
             return w
 
+        def card(title, *items, note=""):
+            """Grupo de opciones en una tarjeta (fondo un poco más claro, título en negrita y una nota gris)."""
+            fr = QFrame()
+            fr.setObjectName("card")
+            lay = QVBoxLayout(fr)
+            lay.setContentsMargins(16, 12, 16, 14)
+            lay.setSpacing(8)
+            if title:
+                tl = QLabel(f"<b>{T(title)}</b>")
+                lay.addWidget(tl)
+            if note:
+                nl = QLabel(T(note))
+                nl.setObjectName("hint")
+                nl.setWordWrap(True)
+                lay.addWidget(nl)
+            for x in items:
+                lay.addWidget(x) if isinstance(x, QWidget) else lay.addLayout(x)
+            return fr
+
         def chk(text, key, default):
             c = QCheckBox(text)
             c.setChecked(bool(int(self.cfg.value(key, default) or 0)))
@@ -124,12 +149,17 @@ class AppMixin:
         fold_chk = QCheckBox("Barrita para ocultar y mostrar los metadatos")
         fold_chk.setChecked(self.meta_fold)
         apply_fns.append(lambda: self.set_meta_fold(fold_chk.isChecked()))
+        simple_chk = QCheckBox("Modo sencillo: solo lo básico (oculta herramientas avanzadas, IA y datos técnicos)")
+        simple_chk.setChecked(self.simple_mode())
+        apply_fns.append(lambda: simple_chk.isChecked() != self.simple_mode() and self.set_simple_mode(simple_chk.isChecked()))
         add_page("general", "General", page(
-            chk("Abrir la última carpeta al iniciar", "open_last", 1),
-            chk("Confirmar antes de eliminar (con papelera)", "confirm_delete", 1),
-            chk("Mostrar la guía rápida cada vez que se inicia", "guide_every", 0),
-            fold_chk,
-            QLabel(" "), QLabel("<b>Árboles de carpetas</b>"), r_tn, r_td))
+            card("Al abrir y al trabajar",
+                 chk("Abrir la última carpeta al iniciar", "open_last", 1),
+                 chk("Confirmar antes de eliminar (con papelera)", "confirm_delete", 1),
+                 chk("Mostrar la guía rápida cada vez que se inicia", "guide_every", 0)),
+            card("Panel de etiquetas", fold_chk, simple_chk,
+                 note="El modo sencillo también se pone y se quita en Ver → Modo sencillo."),
+            card("Árboles de carpetas", r_tn, r_td)))
         # Reproductor (siempre la barra clásica; el modo celular y el modo ventana se abren con sus botones de la barra)
         snap_style = getattr(self, "player_style", "classic")
         hint_ps = QLabel("En la barra de reproducción, el botón de celular abre el reproductor grande y el de ventanita deja "
@@ -184,6 +214,24 @@ class AppMixin:
         theme_cb.currentIndexChanged.connect(lambda: self.set_theme(theme_cb.currentData()))
         f2 = QFormLayout()
         f2.addRow("Tema", theme_cb)
+        scale_cb = QComboBox()
+        for val, label in UI_SCALES:
+            scale_cb.addItem(T(label), val)
+        cur_sc = str(self.cfg.value("ui_scale", "auto") or "auto")
+        scale_cb.setCurrentIndex(max(0, scale_cb.findData(cur_sc)))
+        scale_note = QLabel(T(f"Ahora: {round(ui_scale_factor(cur_sc) * 100)} %. Se aplica al volver a abrir el programa."))
+        scale_note.setObjectName("hint")
+
+        def save_scale():
+            v_ = scale_cb.currentData()
+            if v_ != str(self.cfg.value("ui_scale", "auto") or "auto"):
+                self.cfg.setValue("ui_scale", v_)
+                self.statusBar().showMessage(T("Tamaño de la interfaz cambiado: se verá al volver a abrir el programa."))
+        apply_fns.append(save_scale)
+        scale_cb.currentIndexChanged.connect(lambda: scale_note.setText(
+            T(f"Con esto: {round(ui_scale_factor(scale_cb.currentData()) * 100)} %. Se aplica al volver a abrir el programa.")))
+        f2.addRow("Tamaño de letra y botones", scale_cb)
+        f2.addRow("", scale_note)
         row = QHBoxLayout()
         for col, name in ACCENTS:
             b = QPushButton()
@@ -203,7 +251,13 @@ class AppMixin:
         row2.addWidget(bo)
         row2.addWidget(br)
         row2.addStretch(1)
-        add_page("apariencia", "Apariencia", page(f2, QLabel("Color de acento"), row, row2))
+        cc_chk = QCheckBox("La barra del reproductor toma el color de la portada que suena")
+        cc_chk.setChecked(bool(int(self.cfg.value("cover_colors", 1) or 0)))
+        apply_fns.append(lambda: cc_chk.isChecked() != self.act_cc.isChecked() and self.act_cc.setChecked(cc_chk.isChecked()))
+        add_page("apariencia", "Apariencia", page(
+            card("Tema y tamaño", f2),
+            card("Color de acento", row, row2, cc_chk,
+                 note="Botones, pestañas y elementos elegidos usan este color.")))
         # Idioma
         lang_cb = QComboBox()
         lang_cb.setIconSize(QSize(22, 15))
