@@ -54,7 +54,7 @@ jobs:
       - name: Probar el instalador (instalar en silencio, abrir, desinstalar)
         shell: pwsh
         run: |
-          Start-Process dist\MusicManager-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/MERGETASKS=!desktopicon' -Wait
+          Start-Process dist\MusicManager-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/MERGETASKS=!desktopicon','/NOLAUNCH' -Wait
           $dir = "$env:LOCALAPPDATA\Programs\Music Manager"
           if (-not (Test-Path "$dir\MusicManager.exe")) { throw "no se instaló en $dir" }
           if (-not (Test-Path "$dir\unins000.exe")) { throw "falta el desinstalador" }

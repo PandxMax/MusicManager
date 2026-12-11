@@ -58,4 +58,16 @@ Name: "{group}\{cm:UninstallProgram,{#MyName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyName}"; Filename: "{app}\{#MyExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyExe}"; Description: "{cm:LaunchProgram,{#MyName}}"; Flags: nowait postinstall
+; se abre al terminar (también al actualizarse en silencio desde el programa), salvo con /NOLAUNCH (pruebas)
+Filename: "{app}\{#MyExe}"; Description: "{cm:LaunchProgram,{#MyName}}"; Flags: nowait postinstall; Check: WantLaunch
+
+[Code]
+function WantLaunch: Boolean;
+var
+  i: Integer;
+begin
+  Result := True;
+  for i := 1 to ParamCount do
+    if CompareText(ParamStr(i), '/NOLAUNCH') = 0 then
+      Result := False;
+end;
