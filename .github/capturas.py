@@ -1265,9 +1265,10 @@ try:
       w.stop_play()
       print("clics", tag, "temblor", n_trem, "arrastre", n_drag, "rebote", n_bounce, "doble", n_real, flush=True)
       return n_trem, n_drag, n_bounce, n_real
-    mm.CLICK_SLOP, mm.CHATTER_MS = 0, 0      # como antes de la 2.35
+    import core as _core, widgets as _wid
+    _core.CLICK_SLOP, _wid.CHATTER_MS = 0, 0      # como antes de la 2.35
     old = run_all("antes")
-    mm.CLICK_SLOP, mm.CHATTER_MS = 14, 30
+    _core.CLICK_SLOP, _wid.CHATTER_MS = 14, 30
     n_trem, n_drag, n_bounce, n_real = run_all("ahora")
     assert n_trem == 1 and n_drag >= 3 and n_bounce == 0 and n_real == 1
     # empezar a sombrear sin querer y salir hacia las carpetas: se convierte en arrastre
@@ -1317,7 +1318,9 @@ try:
             wait(700)   # en un arrastre real la lista no recibe movimientos del ratón: solo corre su temporizador
             return Qt.DropAction.IgnoreAction
     _old_drag = mm.QDrag
-    mm.QDrag = FakeDrag
+    import widgets as _wid2
+    _old_drag = _wid2.QDrag
+    _wid2.QDrag = FakeDrag
     w.load_folder(os.path.join(root, "Lote"))
     wait(1500)
     L.clearSelection()
@@ -1333,7 +1336,7 @@ try:
         QTest.mouseMove(vp, c0 + type(c0)(2, k * 12), 15)
     QTest.mouseRelease(vp, LB, NM, c0 + type(c0)(2, 60), 20)
     wait(300)
-    mm.QDrag = _old_drag
+    _wid2.QDrag = _old_drag
     nsel, sb1 = len(L.selectedItems()), L.verticalScrollBar().value()
     print("arrastre iconos: elegidas", nsel, "desplazamiento", sb0, "->", sb1, flush=True)
     w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte"))

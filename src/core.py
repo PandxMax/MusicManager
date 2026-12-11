@@ -1,0 +1,956 @@
+"""Funciones y datos base de Music Manager: etiquetas (leer/escribir), datos técnicos, temas, portadas y utilidades."""
+import sys, os, json, re, shutil, time, threading, unicodedata, base64, html, urllib.request, urllib.error, urllib.parse
+import secret
+from functools import lru_cache
+from urllib.parse import quote_plus, quote
+
+from PyQt6.QtCore import QItemSelectionModel, QEventLoop, QAbstractNativeEventFilter
+from PyQt6.QtCore import (QAbstractNativeEventFilter, QCoreApplication, Qt, QSettings, QThread, pyqtSignal, QMimeData, QUrl, QSize,
+                          QTimer, QRectF, QStandardPaths, QPropertyAnimation, QEasingCurve, QPoint, QRect, QBuffer, QByteArray, QIODevice, QEvent, QPointF, QPersistentModelIndex, QObject)
+from PyQt6.QtGui import (QFontMetrics, QAction, QColor, QBrush, QIcon, QPixmap, QPainter, QImage,
+                         QFont, QDesktopServices, QShortcut, QKeySequence, QDrag, QPalette, QLinearGradient, QPainterPath, QPolygonF, QCursor, QMouseEvent, QPen, QTextOption, QActionGroup)
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QSplitter, QTreeWidget, QTreeWidgetItem,
+    QListWidget, QListWidgetItem, QListView, QAbstractItemView, QVBoxLayout,
+    QHBoxLayout, QGridLayout, QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QTextEdit,
+    QPushButton, QComboBox, QGroupBox, QCheckBox, QFileDialog, QMessageBox,
+    QInputDialog, QGraphicsDropShadowEffect, QToolTip, QStackedWidget, QStyle, QStyleOptionSlider, QHeaderView, QMenu, QToolBar, QTabWidget, QColorDialog, QSizePolicy, QScrollArea, QFileIconProvider, QFrame, QSlider, QDialog, QTextBrowser, QProgressDialog, QKeySequenceEdit, QAbstractSpinBox, QLayout, QRubberBand, QSplashScreen, QToolButton, QAbstractScrollArea, QStyledItemDelegate, QStyleOptionViewItem, QAbstractItemDelegate, QTableWidget, QTableWidgetItem, QRadioButton, QButtonGroup,
+)
+import mutagen
+import i18n
+import icons
+import thumbs
+import i18n_more
+from i18n import tr as T
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4, MP4Cover
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import USLT, APIC, SYLT, COMM
+from mutagen.easyid3 import EasyID3
+
+
+def _comm_get(id3, key):
+    return [t for fr in id3.getall("COMM") for t in fr.text]
+
+
+def _comm_set(id3, key, value):
+    id3.delall("COMM")
+    id3.add(COMM(encoding=1, lang="eng", desc="", text=list(value)))
+
+
+def _comm_del(id3, key):
+    id3.delall("COMM")
+
+
+EasyID3.RegisterKey("comment", _comm_get, _comm_set, _comm_del)   # el comentario de los MP3 (COMM)
+
+try:
+    from send2trash import send2trash
+except ImportError:
+    send2trash = None
+
+try:
+    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
+    HAS_AUDIO = True
+except ImportError:
+    HAS_AUDIO = False
+
+AUDIO_EXT = {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4"}
+FIELDS = [("title", "Título"), ("artist", "Intérprete"), ("album", "Álbum"),
+          ("albumartist", "Intérprete del álbum"), ("composer", "Compositor"),
+          ("genre", "Género"), ("date", "Año"), ("tracknumber", "Pista"),
+          ("discnumber", "Número de disco"), ("comment", "Comentario")]
+EASY_KEYS = {k for k, _ in FIELDS}
+MB_KEYS = {"musicbrainz_trackid", "musicbrainz_releasetrackid", "musicbrainz_albumid", "musicbrainz_releasegroupid",
+           "musicbrainz_artistid", "musicbrainz_albumartistid", "acoustid_id"}   # IDs de MusicBrainz / AcoustID
+PATH_ROLE = Qt.ItemDataRole.UserRole
+KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
+MARK_ROLE = Qt.ItemDataRole.UserRole.value + 7   # estado ya pintado (pendiente, sonando): solo se toca si cambia
+THUMB, COVER = 96, 200
+THUMB_GEN = 160   # las miniaturas se generan a este tamaño para que se vean nítidas al agrandarlas
+from version import APP_VERSION  # noqa: F401  (la versión está en version.py)
+
+
+# ------------------------------------------------------------ Carpetas / disco
+def main_folders():
+    """Solo la carpeta de Música (más las que tú fijes con «Agregar carpeta»)."""
+    p = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation)
+    if p and os.path.isdir(p):
+        return [("🎵 Música", os.path.normpath(p))]
+    h = os.path.expanduser("~")
+    return [("🏠 Inicio", h)] if os.path.isdir(h) else []
+
+
+def _hidden(e):
+    if e.name.startswith("."):
+        return True
+    try:
+        return bool(e.stat(follow_symlinks=False).st_file_attributes & 0x6)  # oculto/sistema (Windows)
+    except AttributeError:
+        return False
+    except OSError:
+        return True
+
+
+def subdirs(path):
+    try:
+        with os.scandir(path) as it:
+            res = [(e.name, os.path.join(path, e.name)) for e in it
+                   if e.is_dir(follow_symlinks=False) and not _hidden(e)]
+    except OSError:
+        return []
+    return sorted(res, key=lambda x: x[0].lower())
+
+
+def has_subdirs(path):
+    try:
+        with os.scandir(path) as it:
+            return any(e.is_dir(follow_symlinks=False) and not _hidden(e) for e in it)
+    except OSError:
+        return False
+
+
+@lru_cache(maxsize=128)
+def find_folder_image(d):
+    try:
+        names = {n.lower(): n for n in os.listdir(d)}
+    except OSError:
+        return None
+    for base in ("cover", "folder", "front", "album", "albumart"):
+        for ext in (".jpg", ".jpeg", ".png"):
+            if base + ext in names:
+                return os.path.join(d, names[base + ext])
+    return None
+
+
+# ------------------------------------------------------------------ Metadatos
+def read_tags(path):
+    tags = {k: "" for k in EASY_KEYS}
+    try:
+        f = mutagen.File(path, easy=True)
+        if f is not None and f.tags:
+            for k in tags:
+                try:
+                    v = f.tags.get(k)
+                except Exception:
+                    v = None
+                if v:
+                    tags[k] = str(v[0])
+    except Exception:
+        note_quiet()
+    return tags
+
+
+def _save(f):
+    """Guarda. Los MP3 van en ID3v2.3 + UTF-16: es lo que el Explorador de Windows entiende para mostrar la portada."""
+    if isinstance(f, MP3) or type(f).__name__ == "EasyMP3":
+        f.save(v2_version=3)
+    else:
+        f.save()
+
+
+def write_tags(path, changes):
+    f = mutagen.File(path, easy=True)
+    if f is None:
+        raise RuntimeError("formato no soportado")
+    if f.tags is None:
+        f.add_tags()
+    skipped = []
+    for k, v in changes.items():
+        try:
+            if v == "":
+                if k in f.tags:
+                    del f.tags[k]
+            else:
+                f[k] = [v]
+        except Exception:
+            skipped.append(k)
+    _save(f)
+    return skipped
+
+
+LRC_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+
+
+def parse_lrc(text):
+    """Letra sincronizada [mm:ss.xx] -> [(texto, milisegundos)] ordenado por tiempo."""
+    out = []
+    for line in (text or "").splitlines():
+        stamps = LRC_RE.findall(line)
+        if not stamps:
+            continue
+        txt = LRC_RE.sub("", line).strip()
+        for m, sec, fr in stamps:
+            out.append((txt, int(m) * 60000 + int(sec) * 1000 + (int((fr + "00")[:3]) if fr else 0)))
+    out.sort(key=lambda x: x[1])
+    return out
+
+
+def is_lrc(text):
+    return len(parse_lrc(text)) >= 2
+
+
+def mime_of(data):
+    return "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+
+
+def _pop(tags, key):
+    try:
+        del tags[key]
+    except KeyError:
+        pass
+
+
+@lru_cache(maxsize=4096)
+def _tech(path, mtime):
+    out = {"codec": "—", "enc": "—", "enc_full": "", "tag": "—", "bitrate": "—", "freq": "—", "dur": "—", "mode": "—", "size": "—",
+           "ch": "—"}
+    try:
+        out["size"] = f"{os.path.getsize(path) / 1048576:.2f} MB"
+        f = mutagen.File(path)
+        i = f.info
+        kind = type(f).__name__
+        t = getattr(f, "tags", None)
+        if kind == "MP3":
+            ver = getattr(t, "version", None)
+            out["tag"] = ("ID3v%d.%d" % (ver[0], ver[1])) if ver else "Sin etiquetas"
+            lay = {1: "I", 2: "II", 3: "III"}.get(getattr(i, "layer", 3), "III")
+            mv = {1: "MPEG-1", 2: "MPEG-2", 2.5: "MPEG-2.5"}.get(getattr(i, "version", 1), "MPEG")
+            enc = str(getattr(i, "encoder_info", "") or "").strip()
+            out["enc"] = f"{mv} L{ {'I': 1, 'II': 2, 'III': 3}[lay] }"
+            out["enc_full"] = f"{mv} Layer {lay}" + (f" · {enc}" if enc else "")
+        elif kind == "MP4":
+            c = str(getattr(i, "codec", "") or "")
+            out["tag"] = "MP4 (iTunes)"
+            out["enc"] = ("ALAC" if "alac" in c.lower() else
+                          {"mp4a.40.2": "AAC-LC", "mp4a.40.5": "HE-AAC", "mp4a.40.29": "HE-AAC v2"}.get(c, c.upper() or "AAC"))
+        elif kind == "FLAC":
+            out["tag"] = "Vorbis Comment"
+            out["enc"] = f"FLAC {getattr(i, 'bits_per_sample', 16)} bits"
+        elif kind in ("OggVorbis", "OggOpus"):
+            out["tag"] = "Vorbis Comment"
+            out["enc"] = "Vorbis" if kind == "OggVorbis" else "Opus"
+        if kind == "MP4":
+            out["codec"] = "ALAC" if "alac" in str(getattr(i, "codec", "")).lower() else "AAC"
+        else:
+            out["codec"] = {"MP3": "MP3", "FLAC": "FLAC", "OggVorbis": "Vorbis", "OggOpus": "Opus"}.get(kind, kind)
+        br = int(getattr(i, "bitrate", 0) or 0)
+        if br:
+            out["bitrate"] = f"{br // 1000} kbps"
+        sr = int(getattr(i, "sample_rate", 0) or 0)
+        if sr:
+            out["freq"] = f"{sr / 1000:g} kHz"
+        secs = int(getattr(i, "length", 0) or 0)
+        out["dur"] = f"{secs // 60}:{secs % 60:02d}"
+        chn = int(getattr(i, "channels", 0) or 0)
+        if chn:
+            out["ch"] = {1: "Mono", 2: "Estéreo"}.get(chn, f"{chn} canales")
+        bm = getattr(i, "bitrate_mode", None)
+        if bm is not None and str(bm).split(".")[-1] not in ("UNKNOWN", "0"):
+            out["mode"] = str(bm).split(".")[-1]
+        elif out["codec"] in ("FLAC", "ALAC"):
+            out["mode"] = "Sin pérdida"
+    except Exception:
+        note_quiet()
+    return out
+
+
+TECH_MEM = {}   # ruta -> (fecha del archivo, datos, última comprobación): evita releer el archivo en cada repintado
+
+
+def tech_info(path):
+    """Datos técnicos de la canción. Se guardan en memoria y la fecha del archivo se comprueba como mucho cada 5 s."""
+    now = time.monotonic()
+    e = TECH_MEM.get(path)
+    if e is not None and now - e[2] < 5:
+        return e[1]
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        m = 0
+    if e is not None and e[0] == m:
+        TECH_MEM[path] = (m, e[1], now)
+        return e[1]
+    info = _tech(path, m)
+    TECH_MEM[path] = (m, info, now)
+    return info
+
+
+def tech_cached(path):
+    """Solo lo que ya está en memoria (no lee el archivo)."""
+    e = TECH_MEM.get(path)
+    return e[1] if e is not None else None
+
+
+def tech_compute(path):
+    """Para el hilo de miniaturas: calcula los datos técnicos (sin tocar TECH_MEM). Devuelve [fecha, datos]."""
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        m = 0
+    return [m, _tech(path, m)]
+
+
+def inspect_file(path):
+    """Lee portada incrustada, letra e información técnica del archivo."""
+    d = {"cover": None, "lyrics": "", "info": ""}
+    try:
+        f = mutagen.File(path)
+        if f is None:
+            return d
+        t = f.tags
+        if isinstance(f, MP3):
+            if t:
+                a = t.getall("APIC")
+                if a:
+                    d["cover"] = a[0].data
+                u = t.getall("USLT")
+                if u:
+                    d["lyrics"] = u[0].text
+        elif isinstance(f, MP4):
+            if t:
+                c = t.get("covr")
+                if c:
+                    d["cover"] = bytes(c[0])
+                lyr = t.get("\xa9lyr")
+                if lyr:
+                    d["lyrics"] = lyr[0]
+        else:  # FLAC, Ogg Vorbis, Opus
+            if t:
+                for k in ("lyrics", "unsyncedlyrics"):
+                    v = t.get(k)
+                    if v:
+                        d["lyrics"] = v[0]
+                        break
+            if isinstance(f, FLAC):
+                if f.pictures:
+                    d["cover"] = f.pictures[0].data
+            elif t and t.get("metadata_block_picture"):
+                d["cover"] = Picture(base64.b64decode(t["metadata_block_picture"][0])).data
+        i = f.info
+        secs = int(getattr(i, "length", 0) or 0)
+        br = int(getattr(i, "bitrate", 0) or 0) // 1000
+        kind = {"MP3": "MP3", "FLAC": "FLAC", "MP4": "M4A", "OggVorbis": "OGG",
+                "OggOpus": "OPUS"}.get(type(f).__name__, type(f).__name__)
+        parts = [kind, f"{secs // 60}:{secs % 60:02d}"]
+        if br:
+            parts.append(f"{br} kbps")
+        parts.append(f"{os.path.getsize(path) / 1048576:.1f} MB")
+        d["info"] = " · ".join(parts)
+    except Exception:
+        note_quiet()
+    return d
+
+
+def write_extra(path, lyrics=None, cover=None):
+    """Escribe letra y/o portada. cover=b'' significa quitar la portada."""
+    f = mutagen.File(path)
+    if f is None:
+        raise RuntimeError("formato no soportado")
+    if f.tags is None:
+        f.add_tags()
+    t = f.tags
+    if isinstance(f, MP3):
+        if lyrics is not None:
+            t.delall("USLT")
+            t.delall("SYLT")
+            if lyrics.strip():
+                t.add(USLT(encoding=1, lang="eng", desc="", text=lyrics))
+                sy = parse_lrc(lyrics)
+                if len(sy) >= 2:  # letra con tiempos: también como SYLT (letra sincronizada de ID3)
+                    t.add(SYLT(encoding=1, lang="eng", format=2, type=1, desc="", text=sy))
+        if cover is not None:
+            t.delall("APIC")
+            if cover:
+                t.add(APIC(encoding=1, mime=mime_of(cover), type=3, desc="Cover", data=cover))
+    elif isinstance(f, MP4):
+        if lyrics is not None:
+            _pop(t, "\xa9lyr")
+            if lyrics.strip():
+                t["\xa9lyr"] = [lyrics]
+        if cover is not None:
+            _pop(t, "covr")
+            if cover:
+                fmt = MP4Cover.FORMAT_PNG if mime_of(cover) == "image/png" else MP4Cover.FORMAT_JPEG
+                t["covr"] = [MP4Cover(cover, imageformat=fmt)]
+    else:
+        if lyrics is not None:
+            _pop(t, "lyrics")
+            _pop(t, "unsyncedlyrics")
+            if lyrics.strip():
+                t["lyrics"] = [lyrics]
+        if cover is not None:
+            pic = Picture()
+            pic.type, pic.desc = 3, "Cover"
+            if cover:
+                try:
+                    im = QImage.fromData(cover)
+                    pic.width, pic.height, pic.depth = im.width(), im.height(), 24
+                except Exception:
+                    note_quiet()
+            if isinstance(f, FLAC):
+                f.clear_pictures()
+                if cover:
+                    pic.mime, pic.data = mime_of(cover), cover
+                    f.add_picture(pic)
+            else:
+                _pop(t, "metadata_block_picture")
+                if cover:
+                    pic.mime, pic.data = mime_of(cover), cover
+                    t["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+    _save(f)
+
+
+# ---------------------------------------------------------------------- Tema
+THEMES = {
+    "dark": dict(window="#1b1c23", base="#14151a", surface="#262833", surface2="#303243", text="#e9e9f1",
+                 muted="#8c8fa3", border="#393b4d", accent="#7c5cff", accent_hover="#9179ff",
+                 accent_soft="rgba(124, 92, 255, 70)"),
+    "light": dict(window="#f3f4f8", base="#ffffff", surface="#ffffff", surface2="#eceef6", text="#1d1e26",
+                  muted="#7a7d90", border="#d3d6e2", accent="#6c4cf5", accent_hover="#8267ff",
+                  accent_soft="rgba(108, 76, 245, 45)"),
+}
+
+QSS = """
+* { outline: 0; }
+QToolBar { background: @surface; border: none; border-bottom: 1px solid @border; padding: 5px; spacing: 4px; }
+QToolBar QToolButton { background: transparent; border: none; border-radius: 8px; padding: 6px 10px; }
+QToolBar QToolButton:hover { background: @accent_soft; }
+QToolBar QToolButton:checked { background: @accent; color: white; }
+QToolButton#kofibtn { background: transparent; border: 1px solid @border; border-radius: 8px; padding: 3px 9px 3px 5px; font-weight: 600; }
+QToolButton#kofibtn:hover { border-color: @accent; background: @accent_soft; }
+QToolButton#langbtn { background: transparent; border: 1px solid @border; border-radius: 8px; padding: 3px 8px; font-weight: 600; }
+QToolButton#langbtn:hover { border-color: @accent; background: @accent_soft; }
+QToolButton#langbtn::menu-indicator { image: none; width: 0px; }
+QToolButton#webbtn { background: @accent_soft; border: 1px solid @accent; border-radius: 12px; padding: 4px 14px; }
+QToolButton#webbtn:hover { background: @accent; color: white; }
+QToolButton#webbtn::menu-indicator { image: none; width: 0px; }
+QToolButton#viewbtn { background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 3px; }
+QToolButton#viewbtn:hover { background: @accent_soft; }
+QToolButton#viewbtn:checked { background: @accent; border-color: @accent; }
+QHeaderView::section { background: @surface2; color: @text; border: none; border-right: 1px solid @border;
+                       border-bottom: 1px solid @border; padding: 4px 8px; font-weight: 600; }
+QHeaderView::section:hover { background: @accent_soft; }
+QFrame#xfer { background: @surface2; border: 1px solid @border; border-radius: 10px; }
+QToolBar QLineEdit { min-width: 200px; }
+QLabel#title { font-size: 15px; font-weight: 700; }
+QLabel#hint { color: @muted; font-size: 11px; }
+QPlainTextEdit#renamebox { background: @accent_dark; color: white; border: 5px solid @accent; border-top-width: 3px;
+                           border-top-left-radius: 0px; border-top-right-radius: 0px; border-bottom-left-radius: 10px;
+                           border-bottom-right-radius: 10px; padding: 0px;
+                           selection-background-color: white; selection-color: @accent_dark; }
+QLineEdit#treeedit { background: @surface; border: 2px solid @accent; border-radius: 6px; padding: 0px 6px; margin: 0px; }
+QLineEdit#renameedit { background: @surface; border: 1px solid @accent; border-radius: 6px; padding: 1px 6px; }
+QToolButton#foldmini { background: transparent; border: 1px solid @border; border-radius: 8px; padding: 0px; }
+QToolButton#foldmini:hover { background: @accent_soft; border-color: @accent; }
+QToolButton#foldbar { background: transparent; border: none; border-top: 1px solid @border; color: @muted; padding: 2px 8px; font-size: 12px; }
+QToolButton#foldbar:hover { background: @accent_soft; color: @text; }
+QLabel#techchip { background: @surface2; border: 1px solid @border; border-radius: 10px; padding: 2px 8px; font-size: 12px; }
+QLabel#chip { background: @surface2; border: 1px solid @border; border-radius: 10px; padding: 2px 7px; font-size: 11px; }
+QPushButton#tabbtn { border-radius: 10px; padding: 7px 10px; }
+QFrame#plpanel { background: @window; border: 1px solid @border; border-radius: 14px; }
+QFrame#npcard { background: @surface2; border: 1px solid @border; border-radius: 12px; }
+QPushButton#fab { background: @accent; color: white; border: none; border-radius: 20px; font-size: 18px; padding: 0; }
+QPushButton#fab:hover { background: @accent_hover; }
+QFrame#volpop { background: @surface2; border: 1px solid @border; border-radius: 10px; }
+QSlider::groove:vertical { width: 6px; background: @border; border-radius: 3px; }
+QSlider::add-page:vertical { background: @accent; border-radius: 3px; }
+QSlider::handle:vertical { background: white; border: 2px solid @accent; height: 12px; width: 12px; margin: 0 -4px; border-radius: 8px; }
+QListWidget#pl { background: transparent; border: none; outline: none; }
+QListWidget#pl::item { background: @surface; border: 1px solid @border; border-radius: 8px; padding: 4px 8px; margin: 1px 2px; }
+QListWidget#pl::item:selected { background: @accent_soft; border-color: @accent; color: @text; }
+QPushButton#tabbtn:checked { background: @accent; color: white; border-color: @accent; font-weight: 600; }
+QPushButton#chipbtn { background: @accent_soft; border: 1px solid @accent; border-radius: 10px; padding: 2px 8px; font-size: 11px; }
+QPushButton#chipbtn:hover { background: @accent; color: white; }
+QPushButton#iconbtn { background: @surface2; border: 1px solid @border; border-radius: 10px; font-size: 16px; padding: 0; }
+QPushButton#iconbtn:hover { border-color: @accent; background: @accent_soft; }
+QFrame#playerbar { background: transparent; border: none; }
+QLabel#nowtitle { font-weight: 600; }
+QLabel#nowcover { background: @base; border-radius: 8px; }
+QPushButton#tbtn { background: transparent; border: none; font-size: 17px; padding: 4px 8px; border-radius: 8px; }
+QPushButton#tbtn:hover { background: @accent_soft; }
+QPushButton#playbtn { background: @accent; color: white; border: none; border-radius: 14px; min-width: 28px;
+                      max-width: 28px; min-height: 28px; max-height: 28px; font-size: 13px; padding: 0; }
+QPushButton#playbtn:hover { background: @accent_hover; }
+QMenuBar { background: @surface; border-bottom: 1px solid @border; padding: 2px 4px; }
+QMenuBar::item { padding: 6px 12px; border-radius: 6px; background: transparent; }
+QMenuBar::item:selected { background: @accent_soft; }
+QLabel#cover { background: @base; border: 1px solid @border; border-radius: 14px; }
+QGroupBox { border: 1px solid @border; border-radius: 12px; margin-top: 16px; padding: 12px 8px 8px 8px; }
+QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 14px; padding: 0 6px;
+                   color: @muted; font-weight: 600; }
+QPushButton { background: @surface; border: 1px solid @border; border-radius: 8px; padding: 6px 12px; }
+QPushButton:hover { border-color: @accent; background: @surface2; }
+QPushButton:pressed { background: @accent; color: white; border-color: @accent; }
+QPushButton:checked { border-color: @accent; background: @accent_soft; }
+QPushButton:disabled { color: @muted; }
+QPushButton#accent { background: @accent; color: white; border-color: @accent; font-weight: 600; }
+QPushButton#accent:hover { background: @accent_hover; }
+QPushButton#accent:disabled { background: @surface2; color: @muted; border-color: @border; }
+QLineEdit, QPlainTextEdit, QTextBrowser { background: @base; border: 1px solid @border; border-radius: 8px;
+                                         padding: 5px 8px; selection-background-color: @accent; selection-color: white; }
+QLineEdit:focus, QPlainTextEdit:focus { border-color: @accent; }
+QLineEdit:disabled, QPlainTextEdit:disabled { color: @muted; }
+QListWidget, QTreeWidget { background: @base; border: 1px solid @border; border-radius: 12px; padding: 4px; }
+QListWidget::item { border-radius: 8px; padding: 4px; }
+QTreeWidget::item { padding: 4px 2px; border-radius: 6px; }
+QListWidget::item:hover:!selected, QTreeWidget::item:hover:!selected { background: @accent_soft; }
+QListWidget::item:selected, QTreeWidget::item:selected { background: @accent; color: white; }
+QScrollBar:vertical { background: transparent; width: 12px; margin: 2px; }
+QScrollBar::handle:vertical { background: @border; border-radius: 4px; min-height: 36px; }
+QScrollBar::handle:vertical:hover { background: @muted; }
+QScrollBar:horizontal { background: transparent; height: 12px; margin: 2px; }
+QScrollBar::handle:horizontal { background: @border; border-radius: 4px; min-width: 36px; }
+QScrollBar::handle:horizontal:hover { background: @muted; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QSlider::groove:horizontal { height: 6px; background: @border; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: @accent; border-radius: 3px; }
+QSlider::handle:horizontal { background: white; border: 2px solid @accent; width: 12px; height: 12px;
+                             margin: -6px 0; border-radius: 8px; }
+QSplitter::handle { background: @border; border-radius: 3px; margin: 2px; }
+QSplitter::handle:hover { background: @accent; }
+QSplitter::handle:disabled { background: transparent; }
+QStatusBar { background: @surface; border-top: 1px solid @border; color: @muted; }
+QMenu { background: @surface; border: 1px solid @border; border-radius: 12px; padding: 6px; }
+QMenu::item { padding: 7px 28px 7px 12px; border-radius: 8px; margin: 1px 2px; min-width: 190px; }
+QMenu::icon { padding-left: 10px; }
+QMenu::right-arrow { width: 10px; height: 10px; margin-right: 8px; }
+QMenu::item:selected { background: @accent; color: white; }
+QMenu::item:disabled { color: @muted; }
+QMenu::separator { height: 1px; background: @border; margin: 4px 8px; }
+QToolTip { background: @surface2; color: @text; border: 1px solid @border; border-radius: 6px; padding: 5px 8px; }
+QDialog { background: @window; }
+/* ---- pulido general (1.92) ---- */
+QComboBox { background: @base; border: 1px solid @border; border-radius: 8px; padding: 5px 30px 5px 9px; min-height: 18px; }
+QComboBox:hover { border-color: @accent; }
+QComboBox:focus { border-color: @accent; }
+QComboBox:disabled { color: @muted; background: @surface; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 26px; border: none; }
+QComboBox::down-arrow { image: url(@img_chev); width: 12px; height: 12px; }
+QComboBox QAbstractItemView { background: @surface; border: 1px solid @border; border-radius: 8px; padding: 4px;
+                              selection-background-color: @accent; selection-color: white; outline: 0; }
+QCheckBox, QRadioButton { spacing: 8px; }
+QCheckBox::indicator, QRadioButton::indicator { width: 16px; height: 16px; border: 1.5px solid @muted; background: @base; }
+QCheckBox::indicator { border-radius: 5px; }
+QRadioButton::indicator { border-radius: 9px; }
+QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: @accent; }
+QCheckBox::indicator:checked { background: @accent; border-color: @accent; image: url(@img_check); }
+QRadioButton::indicator:checked { border-color: @accent; background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+                                  stop:0 @accent, stop:0.45 @accent, stop:0.55 @base, stop:1 @base); }
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: @border; background: @surface; }
+QTabWidget::pane { background: @surface; border: 1px solid @border; border-radius: 12px; top: -1px; padding: 6px; }
+QTabBar::tab { background: transparent; color: @muted; border: none; border-radius: 8px; padding: 8px 16px; margin: 0 4px 6px 0; }
+QTabBar::tab:hover { background: @accent_soft; color: @text; }
+QTabBar::tab:selected { background: @accent; color: white; font-weight: 600; }
+QTableView, QTableWidget { background: @base; alternate-background-color: @surface; border: 1px solid @border;
+                           border-radius: 12px; gridline-color: transparent; selection-background-color: @accent_soft;
+                           selection-color: @text; padding: 2px; }
+QTableView::item { padding: 4px 8px; border: none; }
+QTableView QTableCornerButton::section { background: @surface2; border: none; }
+QHeaderView { background: transparent; border: none; }
+QProgressBar { background: @surface2; border: none; border-radius: 6px; min-height: 10px; max-height: 10px;
+               text-align: center; color: transparent; }
+QProgressBar::chunk { background: @accent; border-radius: 6px; }
+QSpinBox, QDoubleSpinBox { background: @base; border: 1px solid @border; border-radius: 8px; padding: 4px 8px; }
+QSpinBox:focus, QDoubleSpinBox:focus { border-color: @accent; }
+QTreeView { show-decoration-selected: 1; }
+QTreeView::branch:selected { background: @accent; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+QTreeView::item:selected { border-top-left-radius: 0px; border-bottom-left-radius: 0px; }
+QTreeWidget#settingsnav { padding: 6px; }
+QTreeWidget#settingsnav::item { padding: 7px 8px; border-radius: 8px; }
+QLabel#menuhead { color: @muted; font-size: 10px; font-weight: 700; padding: 6px 12px 3px 12px; }
+QRubberBand { background: @accent_soft; border: 1px solid @accent; border-radius: 6px; }
+QLabel#dlgtitle { font-size: 17px; font-weight: 700; }
+QLabel#dlgsub { color: @muted; }
+QFrame#card { background: @surface; border: 1px solid @border; border-radius: 12px; }
+QFrame#keyok { background: @accent_soft; border: 1px solid @accent; border-radius: 10px; }
+QPushButton#link { background: transparent; border: none; color: @accent_hover; padding: 2px 4px; font-weight: 600; }
+QPushButton#link:hover { text-decoration: underline; background: transparent; }
+QScrollBar:vertical { width: 10px; }
+QScrollBar:horizontal { height: 10px; }
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal { border-radius: 3px; }
+"""
+
+
+def ui_images(t):
+    """Iconos pequeños para la hoja de estilos (flecha de los desplegables y la marca de las casillas), en SVG."""
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation) or \
+        os.path.join(os.path.expanduser("~"), ".musicmanager")
+    d = os.path.join(base, "ui")
+    os.makedirs(d, exist_ok=True)
+    out = {}
+    for name, svg in (("chev", '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
+                               '<path d="M2.5 4.5 L6 8 L9.5 4.5" fill="none" stroke="%s" stroke-width="1.8" '
+                               'stroke-linecap="round" stroke-linejoin="round"/></svg>' % t["muted"]),
+                      ("check", '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
+                                '<path d="M3.5 8.5 L6.7 11.5 L12.5 4.8" fill="none" stroke="#ffffff" stroke-width="2.2" '
+                                'stroke-linecap="round" stroke-linejoin="round"/></svg>')):
+        p = os.path.join(d, f"{name}_{t['muted'].strip('#')}.svg")
+        try:
+            if not os.path.exists(p):
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(svg)
+        except OSError:
+            pass
+        out["img_" + name] = p.replace("\\", "/")
+    return out
+
+
+ACCENTS = [("#7c5cff", "Violeta"), ("#3b82f6", "Azul"), ("#06b6d4", "Cian"), ("#22c55e", "Verde"),
+           ("#f97316", "Naranja"), ("#ec4899", "Rosa"), ("#ef4444", "Rojo")]
+
+
+def apply_theme(app, name, accent=None):
+    t = dict(THEMES.get(name, THEMES["dark"]))
+    if accent and QColor(accent).isValid():
+        ac = QColor(accent)
+        t["accent"] = ac.name()
+        t["accent_hover"] = ac.lighter(125).name()
+        t["accent_soft"] = f"rgba({ac.red()}, {ac.green()}, {ac.blue()}, {70 if name == 'dark' else 45})"
+    app.setStyle("Fusion")
+    c, R, G = QColor, QPalette.ColorRole, QPalette.ColorGroup
+    pal = QPalette()
+    for role, key in ((R.Window, "window"), (R.WindowText, "text"), (R.Base, "base"),
+                      (R.AlternateBase, "surface"), (R.Text, "text"), (R.Button, "surface"),
+                      (R.ButtonText, "text"), (R.ToolTipBase, "surface2"), (R.ToolTipText, "text"),
+                      (R.Highlight, "accent"), (R.PlaceholderText, "muted"), (R.Link, "accent_hover")):
+        pal.setColor(role, c(t[key]))
+    pal.setColor(R.HighlightedText, c("white"))
+    for role in (R.Text, R.ButtonText, R.WindowText):
+        pal.setColor(G.Disabled, role, c(t["muted"]))
+    app.setPalette(pal)
+    t["accent_dark"] = QColor(t["accent"]).darker(155).name()
+    t.update(ui_images(t))
+    qss = QSS
+    for k in sorted(t, key=len, reverse=True):  # primero los nombres largos (accent_hover antes que accent)
+        qss = qss.replace("@" + k, t[k])
+    app.setStyleSheet(qss)
+
+
+def load_logo():
+    """Logo de la app (dos notas entrelazadas), incrustado en logo_data.py."""
+    try:
+        from logo_data import LOGO_PNG_B64
+        pm = QPixmap()
+        if pm.loadFromData(base64.b64decode("".join(LOGO_PNG_B64))) and not pm.isNull():
+            return pm
+    except Exception:
+        note_quiet()
+    return note_icon(256).pixmap(256, 256)
+
+
+def norm(p):
+    return os.path.normcase(os.path.normpath(p))
+
+
+# --------------------------------------------------------------------- Imágenes
+def rounded_pm(pm, r=14):
+    """Portada con las esquinas redondeadas."""
+    out = QPixmap(pm.size())
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(out.rect()), r, r)
+    p.setClipPath(path)
+    p.drawPixmap(0, 0, pm)
+    p.end()
+    return out
+
+
+def note_icon(size=THUMB_GEN):
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    g = QLinearGradient(0, 0, size, size)
+    g.setColorAt(0, QColor("#8e5bff"))
+    g.setColorAt(1, QColor("#3a8dff"))
+    p.setBrush(QBrush(g))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(4, 4, size - 8, size - 8, size * 0.2, size * 0.2)
+    p.setPen(QColor(255, 255, 255, 235))
+    f = QFont()
+    f.setPixelSize(int(size * 0.5))
+    p.setFont(f)
+    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "♫")
+    p.end()
+    return QIcon(pm)
+
+
+def make_icon(data):
+    if not data:
+        return None
+    pm = QPixmap()
+    if not pm.loadFromData(data) or pm.isNull():
+        return None
+    return QIcon(pm.scaled(THUMB_GEN, THUMB_GEN, Qt.AspectRatioMode.KeepAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation))
+
+
+SIZE_PRESETS = ["Original", "300", "500", "600", "800", "1000", "1200"]
+
+
+def parse_side(text):
+    """'600' o '600 px' -> 600. 'Original' (o algo inválido) -> None = no redimensionar."""
+    t = (text or "").strip().lower().replace("px", "").strip()
+    return int(t) if t.isdigit() and int(t) >= 50 else None
+
+
+def dominant_color(data, dark=True):
+    """Color vistoso predominante de una portada (para teñir el programa). None si no hay."""
+    img = QImage.fromData(data)
+    if img.isNull():
+        return None
+    img = img.scaled(40, 40, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    buckets = {}
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = QColor(img.pixel(x, y))
+            h, sat, v, _ = c.getHsvF()
+            if v < 0.18 or sat < 0.12:
+                continue
+            w = sat * (0.4 + v)
+            k = int(max(h, 0) * 12) % 12
+            b = buckets.setdefault(k, [0.0, 0.0, 0.0, 0.0])
+            b[0] += w; b[1] += w * max(h, 0); b[2] += w * sat; b[3] += w * v
+    if not buckets:
+        return None
+    b = max(buckets.values(), key=lambda t: t[0])
+    h, sat, v = b[1] / b[0], b[2] / b[0], b[3] / b[0]
+    sat = min(1.0, max(sat, 0.45))
+    v = min(1.0, max(v, 0.62)) if dark else min(0.78, max(v, 0.45))
+    return QColor.fromHsvF(h % 1.0, sat, v).name()
+
+
+def cover_dims(data):
+    img = QImage.fromData(data)
+    return (img.width(), img.height()) if not img.isNull() else (0, 0)
+
+
+def prepare_cover(data, max_side=1200):
+    """Valida la imagen y, si su lado mayor supera max_side, la reduce conservando la
+    proporción. Nunca la agranda. max_side=None deja la imagen como está."""
+    img = QImage.fromData(data)
+    if img.isNull():
+        return None
+    if not max_side or max(img.width(), img.height()) <= max_side:
+        return data
+    img = img.scaled(max_side, max_side, Qt.AspectRatioMode.KeepAspectRatio,
+                     Qt.TransformationMode.SmoothTransformation)
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG" if data[:4] == b"\x89PNG" else "JPG", 90)
+    return bytes(ba)
+
+
+# ----------------------------------------------------------------------- IA
+PATTERNS = ["Artista - Título", "Pista - Título", "Álbum - Título", "Título"]
+
+
+def safe_filename(name):
+    """Quita los caracteres que Windows no permite en nombres de archivo."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "")
+    name = re.sub(r"\s+", " ", name).strip().rstrip(". ")
+    return name[:180]
+
+
+def app_installed(scheme):
+    """¿Hay un programa de Windows registrado para abrir enlaces «scheme:» (spotify:, tidal:)?"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_CLASSES_ROOT):
+            sub = f"Software\\Classes\\{scheme}" if root == winreg.HKEY_CURRENT_USER else scheme
+            try:
+                with winreg.OpenKey(root, sub) as k:
+                    winreg.QueryValueEx(k, "URL Protocol")
+                    return True
+            except OSError:
+                continue
+    except Exception:
+        note_quiet()
+    return False
+
+
+DRAG_ACTIVE = [False]   # True mientras se arrastran archivos (para que la rueda mueva lo que está debajo)
+
+
+ROW_STEP = 26   # desplazamiento de la rueda en la vista detalles (una fila)
+
+
+def vol_curve(x):
+    """0–100 de la barra → volumen real. El oído no es lineal: con esta curva cada paso se nota igual de suave."""
+    x = max(0.0, min(1.0, x / 100.0))
+    return x ** 2.2 if x > 0 else 0.0
+
+
+def fmt_ms(ms):
+    s = int(ms // 1000)
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def looks_like_refusal(text):
+    """True si la IA no dio una letra (se negó, no la conoce o devolvió algo mínimo)."""
+    t = (text or "").strip()
+    if len(t) < 30 or "SIN_LETRA" in t.upper():
+        return True
+    head = t[:150].lower()
+    return any(x in head for x in ("no puedo", "lo siento", "i can't", "i cannot", "i'm sorry",
+                                   "i am sorry", "i'm unable", "derechos de autor", "copyright"))
+
+
+def make_options(val):
+    """Convierte la respuesta de la IA en opciones (etiqueta, valor a guardar)."""
+    g, subs = "", []
+    if isinstance(val, str):
+        g = val
+    elif isinstance(val, list):
+        subs = val
+    elif isinstance(val, dict):
+        g = str(val.get("genero") or val.get("genre") or "")
+        subs = val.get("subgeneros") or val.get("subgenres") or []
+    opts, seen = [], set()
+    if g.strip():
+        opts.append((f"{g.strip()}  (género general)", g.strip()))
+        seen.add(g.strip().lower())
+    for s in subs:
+        s = str(s).strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            opts.append((f"{g.strip()} › {s}" if g.strip() else s, s))
+    return opts
+
+
+from changelog import CHANGELOG
+
+
+def changelog_html(entries, current=None):
+    out = []
+    for v, items in entries:
+        tag = " <small>(actual)</small>" if v == current else ""
+        out.append(f"<h4>Versión {v}{tag}</h4><ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>")
+    return "".join(out)
+
+
+REPO = "PandxMax/MusicManager"
+
+
+def ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")) or (0,)
+
+
+def _clean_title(t):
+    """Quita adornos que hacen fallar la búsqueda: (feat. …), [Official Video], - Remastered 2011, (Letra)…"""
+    t = re.sub(r"\s*[\(\[][^\)\]]*(feat|ft\.|official|video|audio|lyric|letra|remaster|live|en vivo|version|versión|hd|hq)[^\)\]]*[\)\]]",
+               "", t or "", flags=re.I)
+    t = re.sub(r"\s+-\s+(remaster(ed)?|live|en vivo|radio edit|single version)\b.*$", "", t, flags=re.I)
+    t = re.sub(r"\s+(feat\.?|ft\.?)\s+.*$", "", t, flags=re.I)
+    return t.strip(" -_")
+
+
+def _main_artist(a):
+    return re.split(r"\s*(?:,|&|;|/| feat\.? | ft\.? | x | y )\s*", a or "", maxsplit=1, flags=re.I)[0].strip()
+
+
+def _norm(t):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", (t or "").lower())
+    return re.sub(r"[^a-z0-9]+", "", "".join(c for c in t if not unicodedata.combining(c)))
+
+
+# Un clic normal casi nunca deja el ratón quieto del todo. Windows considera «arrastre» desde 4 px,
+# así que un temblor de la mano sombreaba varias canciones/carpetas o empezaba a mover archivos.
+CLICK_SLOP = 14      # px que el ratón puede moverse durante un clic sin que cuente como arrastre
+CHATTER_MS = 30      # dos pulsaciones más rápidas que esto son un rebote del botón del ratón, no un doble clic
+
+
+def click_slop():
+    return max(QApplication.startDragDistance(), CLICK_SLOP)
+
+
+# ------------------------------------------------------------- Ventana principal
+_QUIET_SEEN = set()
+
+
+def note_quiet():
+    """Fallos que el programa tolera y sigue (antes no dejaban rastro): se anotan una vez por sitio en
+    «errores_menores.txt», junto a errores.txt, para poder revisarlos si algo raro pasa."""
+    try:
+        import traceback
+        tb = sys.exc_info()[2]
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        site = (tb.tb_frame.f_code.co_filename, tb.tb_lineno) if tb is not None else None
+        if site in _QUIET_SEEN or len(_QUIET_SEEN) > 150:
+            return
+        _QUIET_SEEN.add(site)
+        path = os.path.join(os.path.dirname(error_log_path()), "errores_menores.txt")
+        if os.path.exists(path) and os.path.getsize(path) > 300000:
+            os.remove(path)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S") + f"  v{APP_VERSION}\n" + traceback.format_exc() + "\n")
+    except Exception:
+        pass
+
+
+def short_name(name, limit=46):
+    """Nombre recortado por el medio («Bryan_Adams_Have_You…_Don_Jua.mp3») y con puntos de corte invisibles tras «_» y
+    «-», para que un texto largo sin espacios pueda partirse en varias líneas."""
+    if len(name) > limit:
+        name = name[:limit - 14] + "…" + name[-13:]
+    return re.sub(r"([_\-.])", "\\1\u200b", name)
+
+
+def error_log_path():
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation) or \
+        os.path.join(os.path.expanduser("~"), ".musicmanager")
+    os.makedirs(base, exist_ok=True)
+    return os.path.join(base, "errores.txt")
+
+
+_last_err = [0.0]
+
+
+def install_error_guard():
+    """Si algo falla dentro del programa, se anota en «errores.txt» y se avisa en la barra de abajo, en vez de
+    cerrarse de golpe (PyQt6 cierra el programa ante cualquier error no controlado)."""
+    import traceback
+
+    def hook(etype, value, tb):
+        text = "".join(traceback.format_exception(etype, value, tb))
+        try:
+            p = error_log_path()
+            if os.path.exists(p) and os.path.getsize(p) > 512 * 1024:   # que no crezca sin fin
+                os.replace(p, p + ".old")
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} · versión {APP_VERSION} =====\n{text}")
+        except OSError:
+            pass
+        sys.__stderr__ and sys.__stderr__.write(text)
+        try:
+            app = QApplication.instance()
+            win = next((w for w in app.topLevelWidgets() if isinstance(w, QMainWindow) and w.isVisible()), None)
+            if win is not None and time.time() - _last_err[0] > 3:
+                _last_err[0] = time.time()
+                win.statusBar().showMessage(T("Algo falló, pero el programa sigue funcionando. Detalles en Ayuda → "
+                                              "Registro de errores."), 8000)
+        except Exception:
+            note_quiet()
+    sys.excepthook = hook
+
+
+def tidy_install_folder():
+    """fpcalc.exe ahora va escondido dentro de «_internal»: si quedó la copia vieja junto al programa, se borra."""
+    if not getattr(sys, "frozen", False):
+        return
+    here = os.path.dirname(sys.executable)
+    old = os.path.join(here, "fpcalc.exe")
+    if os.path.isfile(old) and os.path.isfile(os.path.join(getattr(sys, "_MEIPASS", os.path.join(here, "_internal")), "fpcalc.exe")):
+        try:
+            os.remove(old)
+        except OSError:
+            pass
