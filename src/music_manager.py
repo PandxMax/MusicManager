@@ -972,9 +972,6 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         m.exec(self.list.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------- Apariencia / paneles
-    def toggle_theme(self):
-        self.set_theme("light" if self.theme == "dark" else "dark")
-
     def set_theme(self, name):
         self.theme = name
         self.cfg.setValue("theme", name)
@@ -1348,17 +1345,6 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         i18n.retranslate(self)
         self.update_lang_btn()
         QTimer.singleShot(5000, self.auto_check_updates)
-
-    def menu_head(self, menu, text):
-        """Título de grupo dentro de un menú (texto pequeño en gris, no se puede pulsar)."""
-        from PyQt6.QtWidgets import QWidgetAction
-        lab = QLabel(T(text).upper())
-        lab.setObjectName("menuhead")
-        wa = QWidgetAction(menu)
-        wa.setDefaultWidget(lab)
-        wa.setEnabled(False)
-        menu.addAction(wa)
-        return wa
 
 
 if __name__ == "__main__":

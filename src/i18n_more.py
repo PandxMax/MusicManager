@@ -2190,3 +2190,12 @@ ROWS += [
      'Index emptied: songs are being read again.',
      'Индекс очищен: песни читаются заново.'),
 ]
+
+ROWS += [
+    ('Limpieza por dentro: se quitó código viejo que ya no se usaba (unas 600 líneas), sobre todo el diseño antiguo del reproductor «celular», que seguía creándose escondido detrás del nuevo y escuchando cada movimiento de la canción. Por fuera todo se ve y funciona igual; el programa arranca con un poco menos de trabajo.',
+     'Cleanup under the hood: old code that was no longer used was removed (about 600 lines), mainly the old design of the "phone" player, which was still being created hidden behind the new one and listening to every change in the song. Everything looks and works the same; the program starts with a bit less work.',
+     'Внутренняя чистка: удалён старый неиспользуемый код (около 600 строк), в основном старый дизайн плеера «телефон», который всё ещё создавался скрытым за новым и следил за каждым изменением песни. Снаружи всё выглядит и работает так же; программа запускается с чуть меньшей нагрузкой.'),
+    ('No se pudo cargar el reproductor.\nMira Ayuda → Registro de errores.',
+     'The player could not be loaded.\nSee Help → Error log.',
+     'Не удалось загрузить плеер.\nСм. Справка → Журнал ошибок.'),
+]

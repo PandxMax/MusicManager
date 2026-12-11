@@ -1047,3 +1047,10 @@ VERSIÓN 2.61
    datos técnicos. Se quita igual.
  - Nuevo Ver → «Volver a leer todas las canciones», por si algo se ve raro: vacía el índice y las
    miniaturas guardadas y lo lee todo de nuevo.
+
+VERSIÓN 2.62
+------------
+ - Limpieza por dentro: se quitó código viejo que ya no se usaba (unas 600 líneas), sobre todo el
+   diseño antiguo del reproductor «celular», que seguía creándose escondido detrás del nuevo y
+   escuchando cada movimiento de la canción. Por fuera todo se ve y funciona igual; el programa arranca
+   con un poco menos de trabajo.

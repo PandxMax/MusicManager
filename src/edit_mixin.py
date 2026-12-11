@@ -381,19 +381,6 @@ class EditMixin:
                                 f"<br>🎼 Género: <b>{g}</b>{extra}")
         self._loading = False
 
-    def undo_changes(self):
-        paths = list(self.cur_paths)
-        if not paths:
-            return
-        for p in paths:
-            self.pending.pop(p, None)
-            self.chosen.discard(p)
-        self.edited.clear()
-        self.lyrics_edited = False
-        self.mark_items()
-        self.on_select()
-        self.statusBar().showMessage("Cambios deshechos en la selección.")
-
     def apply_form(self):
         paths = self.cur_paths
         if not paths:

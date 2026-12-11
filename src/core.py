@@ -687,19 +687,6 @@ def note_icon(size=THUMB_GEN):
     return QIcon(pm)
 
 
-def make_icon(data):
-    if not data:
-        return None
-    pm = QPixmap()
-    if not pm.loadFromData(data) or pm.isNull():
-        return None
-    return QIcon(pm.scaled(THUMB_GEN, THUMB_GEN, Qt.AspectRatioMode.KeepAspectRatio,
-                           Qt.TransformationMode.SmoothTransformation))
-
-
-SIZE_PRESETS = ["Original", "300", "500", "600", "800", "1000", "1200"]
-
-
 def parse_side(text):
     """'600' o '600 px' -> 600. 'Original' (o algo inválido) -> None = no redimensionar."""
     t = (text or "").strip().lower().replace("px", "").strip()
@@ -799,16 +786,6 @@ def vol_curve(x):
 def fmt_ms(ms):
     s = int(ms // 1000)
     return f"{s // 60}:{s % 60:02d}"
-
-
-def looks_like_refusal(text):
-    """True si la IA no dio una letra (se negó, no la conoce o devolvió algo mínimo)."""
-    t = (text or "").strip()
-    if len(t) < 30 or "SIN_LETRA" in t.upper():
-        return True
-    head = t[:150].lower()
-    return any(x in head for x in ("no puedo", "lo siento", "i can't", "i cannot", "i'm sorry",
-                                   "i am sorry", "i'm unable", "derechos de autor", "copyright"))
 
 
 def make_options(val):

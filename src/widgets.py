@@ -65,12 +65,6 @@ class DragWheelFilter(QAbstractNativeEventFilter):
             return False, 0
 
 
-class NoWheelScroll(QScrollArea):
-    """Área con barras (solo se usa con la barra, no con la rueda: así nada se mueve sin querer)."""
-    def wheelEvent(self, e):
-        e.accept()
-
-
 class ChipLabel(QLabel):
     """Etiqueta técnica que recorta el texto con «…» si no cabe (nunca empuja a las demás)."""
     def __init__(self):
@@ -92,65 +86,6 @@ class ChipLabel(QLabel):
     def _fit(self):
         w = max(10, self.width() - 18)
         super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, w))
-
-
-class FlowLayout(QLayout):
-    """Reparte los widgets en filas y pasa a otra línea cuando no caben (así no ensancha la ventana)."""
-    def __init__(self, parent=None, hspacing=4, vspacing=4):
-        super().__init__(parent)
-        self._items, self.hs, self.vs = [], hspacing, vspacing
-
-    def addItem(self, it):
-        self._items.append(it)
-
-    def count(self):
-        return len(self._items)
-
-    def itemAt(self, i):
-        return self._items[i] if 0 <= i < len(self._items) else None
-
-    def takeAt(self, i):
-        return self._items.pop(i) if 0 <= i < len(self._items) else None
-
-    def expandingDirections(self):
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, w):
-        return self._do(QRect(0, 0, w, 0), True)
-
-    def setGeometry(self, r):
-        super().setGeometry(r)
-        self._do(r, False)
-
-    def sizeHint(self):
-        return self.minimumSize()
-
-    def minimumSize(self):
-        sz = QSize(0, 0)
-        for it in self._items:
-            if not it.isEmpty():
-                sz = sz.expandedTo(it.minimumSize())
-        m = self.contentsMargins()
-        return QSize(sz.width() + m.left() + m.right(), sz.height() + m.top() + m.bottom())
-
-    def _do(self, rect, test):
-        m = self.contentsMargins()
-        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
-        x, y, lh = r.x(), r.y(), 0
-        for it in self._items:
-            if it.isEmpty():
-                continue
-            sh = it.sizeHint()
-            if x + sh.width() > r.right() + 1 and lh > 0:
-                x, y, lh = r.x(), y + lh + self.vs, 0
-            if not test:
-                it.setGeometry(QRect(x, y, sh.width(), sh.height()))
-            x += sh.width() + self.hs
-            lh = max(lh, sh.height())
-        return y + lh - rect.y() + m.bottom()
 
 
 class CoverChooser(QDialog):

@@ -742,17 +742,6 @@ class AppMixin:
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(p))
 
-    def kofi_icon(self):
-        if getattr(self, "_kofi_icon", None) is None:
-            pm = QPixmap()
-            try:
-                import kofi_data
-                pm.loadFromData(base64.b64decode("".join(kofi_data.KOFI_PNG_B64)))
-            except Exception:
-                note_quiet()
-            self._kofi_icon = QIcon(pm) if not pm.isNull() else QIcon()
-        return self._kofi_icon
-
     def make_kofi_button(self, text):
         b = QToolButton()
         b.setObjectName("kofibtn")

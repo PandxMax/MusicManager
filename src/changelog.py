@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.62', [
+        'Limpieza por dentro: se quitó código viejo que ya no se usaba (unas 600 líneas), sobre todo el diseño antiguo del reproductor «celular», que seguía creándose escondido detrás del nuevo y escuchando cada movimiento de la canción. Por fuera todo se ve y funciona igual; el programa arranca con un poco menos de trabajo.',
+    ]),
     ('2.61', [
         'Biblioteca con memoria (índice): lo que ya se leyó de cada canción (etiquetas y datos técnicos) se guarda. Volver a abrir carpetas, la biblioteca del reproductor, «Incluir subcarpetas», «Unir carpetas» o «Separar por artista» ya no relee miles de archivos: solo los nuevos o cambiados. Si mueves o renombras una canción se reconoce sin releerla. Las miniaturas guardadas ahora duran un mes (antes una hora).',
         'Deshacer también las etiquetas: Ctrl+Alt+Z (Edición → Deshacer último cambio) deja título, género, portada, letra y demás como estaban antes del último «Guardar», aunque hayan sido 500 canciones. Se recuerdan los últimos 10 guardados mientras el programa está abierto. El audio nunca se toca.',
