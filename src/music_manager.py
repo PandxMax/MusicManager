@@ -1208,7 +1208,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         e.addAction(self.act("📋 Copiar\tCtrl+C", lambda: self.clip_set("copy")))
         e.addAction(self.act("📥 Pegar\tCtrl+V", self.paste_here))
         e.addAction(self.act("↩ Deshacer último cambio\tCtrl+Alt+Z", self.undo_fs,
-                             "Deshace lo último: mover, renombrar o guardar etiquetas (título, género, portada, letra…)"))
+                             "Deshace lo último: mover, renombrar, eliminar (lo saca de la papelera) o guardar etiquetas"))
         e.addSeparator()
         e.addAction(self.act("📋 Copiar metadatos\tCtrl+Shift+C", self.copy_meta,
                              "Copia las etiquetas y la portada de la canción elegida"))

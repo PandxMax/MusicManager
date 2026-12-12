@@ -1661,6 +1661,32 @@ try:
     print("fab:", w.pl_fab.isVisible(), "margen abajo:", w.rightlow_lay.contentsMargins().bottom(), flush=True)
 except Exception:
     print("FALLO estetica", ascii(traceback.format_exc()), flush=True)
+# ---------------- deshacer eliminar (sacar de la papelera)
+try:
+    dd = os.path.join(root, "Papelera")
+    os.makedirs(os.path.join(dd, "Carpeta borrada"), exist_ok=True)
+    src0 = os.path.join(root, "MuchosCopia", sorted(os.listdir(os.path.join(root, "MuchosCopia")))[0])
+    f1 = os.path.join(dd, "Borrame.mp3"); shutil.copy(src0, f1)
+    shutil.copy(src0, os.path.join(dd, "Carpeta borrada", "dentro.mp3"))
+    w.load_folder(dd); wait(500)
+    old_conf = cfg.value("confirm_delete", 1); cfg.setValue("confirm_delete", 0)
+    w.delete_paths([f1, os.path.join(dd, "Carpeta borrada")])
+    for _ in range(60):
+        wait(200)
+        if not w._deleting.isRunning():
+            break
+    wait(300)
+    print("papelera: borrados", not os.path.exists(f1), not os.path.isdir(os.path.join(dd, "Carpeta borrada")),
+          "pendiente:", len(getattr(w, "trash_undo", [])), flush=True)
+    import trashundo
+    print("papelera: encontrados", len(trashundo.find([f1, os.path.join(dd, "Carpeta borrada")])), flush=True)
+    w.undo_fs(); wait(500)
+    print("papelera: recuperados", os.path.exists(f1), os.path.exists(os.path.join(dd, "Carpeta borrada", "dentro.mp3")),
+          ascii(w.statusBar().currentMessage()), flush=True)
+    assert os.path.exists(f1) and os.path.exists(os.path.join(dd, "Carpeta borrada", "dentro.mp3"))
+    cfg.setValue("confirm_delete", old_conf)
+except Exception:
+    print("FALLO papelera", ascii(traceback.format_exc()), flush=True)
 # ---------------- modo sencillo
 try:
     w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte")) if os.path.isdir(os.path.join(root, "Synthpop", "Aurora Norte")) else None

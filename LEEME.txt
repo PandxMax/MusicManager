@@ -1070,3 +1070,10 @@ VERSIÓN 2.63
    en lote, Repetidas, Unir carpetas, Navidrome) dicen qué pulsar; en la biblioteca «Bunbury» y
    «BUNBURY» son el mismo artista; al guardar muchas canciones se ve «12 / 20 · nombre»; Ajustes →
    General y Apariencia ordenados en tarjetas (con el modo sencillo también ahí).
+
+VERSIÓN 2.64
+------------
+ - Deshacer también al eliminar: si borras canciones o carpetas (van a la Papelera), Ctrl+Alt+Z
+   (Edición → Deshacer último cambio) las saca de la Papelera y las deja donde estaban, como
+   «Restaurar» en Windows. Funciona con lo último que eliminaste (y lo anterior, pulsando otra vez)
+   mientras no vacíes la Papelera.

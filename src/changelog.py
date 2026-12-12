@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.64', [
+        'Deshacer también al eliminar: si borras canciones o carpetas (van a la Papelera), Ctrl+Alt+Z (Edición → Deshacer último cambio) las saca de la Papelera y las deja donde estaban, como «Restaurar» en Windows. Funciona con lo último que eliminaste (y lo anterior, pulsando otra vez) mientras no vacíes la Papelera.',
+    ]),
     ('2.63', [
         'Pantallas grandes: letras, iconos y botones se agrandan solos según el tamaño de la pantalla (en 1440 px o 4K ya no se ve todo diminuto). Se puede elegir a mano en Ajustes → Apariencia → «Tamaño de letra y botones» (100 %, 115 %, 130 %, 150 %).',
         '«Colores según la portada» ahora tiñe solo el reproductor (botón de reproducir, barra, onda y disco). El resto del programa (diálogos, carpeta elegida, pestañas, la bienvenida) mantiene tu color de acento, así todo se ve ordenado.',

@@ -125,15 +125,21 @@ class FilesMixin:
             del self.fs_undo[:-20]
 
     def undo_fs(self):
-        """Ctrl+Alt+Z: deshace lo último que se hizo, ya sea mover/renombrar o guardar etiquetas."""
+        """Ctrl+Alt+Z: deshace lo último que se hizo: mover/renombrar, guardar etiquetas o eliminar (a la papelera)."""
         import tagundo
         t_tags = tagundo.latest_time()
         t_fs = self.fs_undo[-1][2] if self.fs_undo and len(self.fs_undo[-1]) > 2 else (0 if self.fs_undo else None)
-        if t_tags is None and t_fs is None:
+        tu = getattr(self, "trash_undo", [])
+        t_del = tu[-1][2] if tu else None
+        cands = [(t, k) for t, k in ((t_tags, "tags"), (t_fs, "fs"), (t_del, "del")) if t is not None]
+        if not cands:
             self.statusBar().showMessage(T("No hay nada que deshacer."))
             return
-        if t_tags is not None and (t_fs is None or t_tags >= t_fs):
+        kind = max(cands)[1]
+        if kind == "tags":
             return self.undo_tags()
+        if kind == "del":
+            return self.undo_delete()
         label, pairs = self.fs_undo.pop()[:2]
         self.release_if([a for a, _ in pairs])
         ok, errors = 0, []
@@ -160,6 +166,27 @@ class FilesMixin:
         self.statusBar().showMessage(T(f"Deshecho: {label} ({ok} elemento(s) devueltos a su sitio)."))
         if errors:
             QMessageBox.warning(self, T("No se pudo deshacer todo"), "\n".join(errors[:20]))
+
+    def undo_delete(self):
+        """Saca de la Papelera de Windows lo último que se eliminó y lo deja donde estaba."""
+        import trashundo
+        label, paths, _t = self.trash_undo.pop()
+        self.statusBar().showMessage(T(f"Recuperando de la papelera {len(paths)} elemento(s)…"))
+        QApplication.processEvents()
+        self._watch_paused_until = time.monotonic() + 60
+        try:
+            ok, errors = trashundo.restore(paths)
+        except Exception as e:
+            ok, errors = 0, [str(e)]
+        self._watch_paused_until = 0
+        self.after_fs_change()
+        self.update_watch()
+        back = [p for p in paths if os.path.isfile(p)]
+        if back and self.current_dir and os.path.normcase(os.path.dirname(back[0])) == os.path.normcase(self.current_dir):
+            self.load_folder(self.current_dir, select=back)
+        self.statusBar().showMessage(T(f"Deshecho: {label} ({ok} elemento(s) recuperados de la papelera)."))
+        if errors:
+            QMessageBox.warning(self, T("No se pudo recuperar todo"), "\n".join(errors[:20]))
 
     def undo_tags(self):
         """Deja las etiquetas (y portada y letra) como estaban antes del último «Guardar»."""
@@ -836,6 +863,13 @@ class FilesMixin:
 
     def delete_done(self, paths, ok, errors):
         self._watch_paused_until = 0
+        gone = [p for p in paths if not os.path.exists(p)]
+        if gone and send2trash and sys.platform == "win32":   # a la papelera: se puede deshacer con Ctrl+Alt+Z
+            if not hasattr(self, "trash_undo"):
+                self.trash_undo = []
+            what = os.path.basename(gone[0]) if len(gone) == 1 else f"{len(gone)} elementos"
+            self.trash_undo.append((f"eliminar «{what}»" if len(gone) == 1 else f"eliminar {what}", gone, time.time()))
+            del self.trash_undo[:-20]
         for p in paths:
             if not os.path.exists(p):
                 for d in (self.pending, self.meta, self.tags_cache, self.suggestions):
@@ -843,7 +877,7 @@ class FilesMixin:
                 self.chosen.discard(p)
         self.after_fs_change()
         self.update_watch()
-        self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s).") if not errors else
+        self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s). Ctrl+Alt+Z para deshacer.") if not errors else
                                      T(f"{ok} eliminado(s), {len(errors)} con error."))
         if errors:
             QMessageBox.warning(self, T("Eliminar"), "\n".join(errors[:15]))

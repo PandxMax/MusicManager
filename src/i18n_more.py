@@ -2271,3 +2271,24 @@ ROWS += [
      'Choose the artists folder and your genre library above: here you will see what will happen to each artist.',
      'Выберите выше папку исполнителей и библиотеку по жанрам: здесь будет видно, что произойдёт с каждым исполнителем.'),
 ]
+
+ROWS += [
+    ('Deshacer también al eliminar: si borras canciones o carpetas (van a la Papelera), Ctrl+Alt+Z (Edición → Deshacer último cambio) las saca de la Papelera y las deja donde estaban, como «Restaurar» en Windows. Funciona con lo último que eliminaste (y lo anterior, pulsando otra vez) mientras no vacíes la Papelera.',
+     'Undo for deleting too: if you delete songs or folders (they go to the Recycle Bin), Ctrl+Alt+Z (Edit → Undo last change) takes them out of the Recycle Bin and puts them back where they were, like "Restore" in Windows. It works for the last thing you deleted (and earlier ones, pressing again) as long as you don\'t empty the Recycle Bin.',
+     'Отмена и для удаления: если удалить песни или папки (они попадают в Корзину), Ctrl+Alt+Z (Правка → Отменить последнее изменение) достаёт их из Корзины и возвращает на место, как «Восстановить» в Windows. Работает для последнего удалённого (и предыдущего, если нажать ещё раз), пока Корзина не очищена.'),
+    ('Recuperando de la papelera %s elemento(s)…',
+     'Restoring %s item(s) from the Recycle Bin…',
+     'Восстановление из Корзины: %s…'),
+    ('Deshecho: %s (%s elemento(s) recuperados de la papelera).',
+     'Undone: %s (%s item(s) restored from the Recycle Bin).',
+     'Отменено: %s (восстановлено из Корзины: %s).'),
+    ('No se pudo recuperar todo',
+     'Could not restore everything',
+     'Не удалось восстановить всё'),
+    ('%s elemento(s) eliminado(s). Ctrl+Alt+Z para deshacer.',
+     '%s item(s) deleted. Ctrl+Alt+Z to undo.',
+     'Удалено: %s. Ctrl+Alt+Z — отменить.'),
+    ('Deshace lo último: mover, renombrar, eliminar (lo saca de la papelera) o guardar etiquetas',
+     'Undoes the last thing: move, rename, delete (takes it out of the Recycle Bin) or saving tags',
+     'Отменяет последнее: перемещение, переименование, удаление (достаёт из Корзины) или сохранение тегов'),
+]
