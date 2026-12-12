@@ -2292,3 +2292,21 @@ ROWS += [
      'Undoes the last thing: move, rename, delete (takes it out of the Recycle Bin) or saving tags',
      'Отменяет последнее: перемещение, переименование, удаление (достаёт из Корзины) или сохранение тегов'),
 ]
+
+ROWS += [
+    ('Redimensionar portadas con cientos o miles de canciones ya no traba el programa («No responde»): las portadas se leen y se reducen en segundo plano con una barra «12 / 1559 · canción». Lo mismo al recortar en cuadrado «todas las demás», al guardar muchas portadas como imágenes y al buscar letras para muchas canciones.',
+     'Resizing covers for hundreds or thousands of songs no longer freezes the program ("Not responding"): covers are read and shrunk in the background with a "12 / 1559 · song" progress bar. The same when cropping "all the others" to square, saving many covers as images and fetching lyrics for many songs.',
+     'Изменение размера обложек для сотен или тысяч песен больше не подвешивает программу («Не отвечает»): обложки читаются и уменьшаются в фоне с полосой «12 / 1559 · песня». То же при обрезке «всех остальных» в квадрат, сохранении многих обложек как картинок и поиске текстов для многих песен.'),
+    ('Redimensionando %s portadas…',
+     'Resizing %s covers…',
+     'Изменение размера обложек: %s…'),
+    ('Recortando %s portadas…',
+     'Cropping %s covers…',
+     'Обрезка обложек: %s…'),
+    ('Guardando %s portadas…',
+     'Saving %s covers…',
+     'Сохранение обложек: %s…'),
+    ('Revisando letras…',
+     'Checking lyrics…',
+     'Проверка текстов…'),
+]

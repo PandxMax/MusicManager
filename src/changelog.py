@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.65', [
+        'Redimensionar portadas con cientos o miles de canciones ya no traba el programa («No responde»): las portadas se leen y se reducen en segundo plano con una barra «12 / 1559 · canción». Lo mismo al recortar en cuadrado «todas las demás», al guardar muchas portadas como imágenes y al buscar letras para muchas canciones.',
+    ]),
     ('2.64', [
         'Deshacer también al eliminar: si borras canciones o carpetas (van a la Papelera), Ctrl+Alt+Z (Edición → Deshacer último cambio) las saca de la Papelera y las deja donde estaban, como «Restaurar» en Windows. Funciona con lo último que eliminaste (y lo anterior, pulsando otra vez) mientras no vacíes la Papelera.',
     ]),

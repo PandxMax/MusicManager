@@ -1687,6 +1687,27 @@ try:
     cfg.setValue("confirm_delete", old_conf)
 except Exception:
     print("FALLO papelera", ascii(traceback.format_exc()), flush=True)
+# ---------------- redimensionar muchas portadas (en segundo plano)
+try:
+    rd = os.path.join(root, "Redimensionar")
+    os.makedirs(rd, exist_ok=True)
+    img = QImage(900, 900, QImage.Format.Format_RGB32); img.fill(QColor("#2060c0"))
+    ba = QByteArray(); bf = QBuffer(ba); bf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(bf, "JPG", 90)
+    src0 = os.path.join(root, "MuchosCopia", sorted(os.listdir(os.path.join(root, "MuchosCopia")))[0])
+    for i in range(14):
+        fp = os.path.join(rd, f"Cancion {i:02d}.mp3"); shutil.copy(src0, fp); mm.write_extra(fp, None, bytes(ba))
+    w.load_folder(rd); wait(600)
+    w.list.selectAll(); wait(300); w.on_select(); wait(300)
+    t0 = time.perf_counter()
+    w.resize_covers(300)
+    dims = {mm.cover_dims(w.pending[p]["_cover"]) for p in w.cur_paths if "_cover" in w.pending.get(p, {})}
+    print(f"redimensionar: {len(w.cur_paths)} sel, pendientes {sum(1 for p in w.cur_paths if '_cover' in w.pending.get(p, {}))},"
+          f" tamaños {dims}, {time.perf_counter() - t0:.2f}s", ascii(w.statusBar().currentMessage()), flush=True)
+    assert dims == {(300, 300)}
+    w.save_all(); wait(800)
+    print("redimensionar guardado:", {mm.cover_dims(mm.inspect_file(p)["cover"]) for p in w.cur_paths}, flush=True)
+except Exception:
+    print("FALLO redimensionar", ascii(traceback.format_exc()), flush=True)
 # ---------------- modo sencillo
 try:
     w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte")) if os.path.isdir(os.path.join(root, "Synthpop", "Aurora Norte")) else None

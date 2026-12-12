@@ -148,10 +148,16 @@ class AIMixin:
             return
         self.apply_form()
         todo, skipped = [], 0
+        pre = {p: self.pending[p]["lyrics"] for p in paths if "lyrics" in self.pending.get(p, {})}
+
+        def has_lyrics(p):
+            return bool((pre[p] if p in pre else inspect_file(p)["lyrics"]).strip())
+        if len(paths) >= 12:   # cientos de canciones: se revisan en segundo plano (no sale «No responde»)
+            has = {p: bool(r) for p, r, e in self.run_batch("Revisando letras…", paths, has_lyrics)}
+        else:
+            has = {p: has_lyrics(p) for p in paths}
         for p in paths:
-            pend = self.pending.get(p, {})
-            existing = pend["lyrics"] if "lyrics" in pend else inspect_file(p)["lyrics"]
-            if existing.strip():
+            if has.get(p):
                 skipped += 1
             else:
                 todo.append(p)

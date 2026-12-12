@@ -743,33 +743,62 @@ class EditMixin:
             return
         import covercrop
         self.apply_form()
-        done, skipped, last, odd = 0, 0, "", []
-        for p in self.cur_paths:
-            pend = self.pending.get(p, {})
-            data = pend["_cover"] if "_cover" in pend else inspect_file(p)["cover"]
+        paths = list(self.cur_paths)
+        pre = {p: self.pending[p]["_cover"] for p in paths if "_cover" in self.pending.get(p, {})}
+
+        def one(p):
+            """En segundo plano: leer la portada, ver si es cuadrada y reducirla (QImage sirve fuera del hilo principal)."""
+            data = pre[p] if p in pre else inspect_file(p)["cover"]
             if not data:
-                skipped += 1
-                continue
+                return ("skip",)
             w, h = cover_dims(data)
             if not covercrop.is_square(w, h):
-                odd.append((p, data))   # no es cuadrada: se recorta después, eligiendo la parte
-                continue
+                return ("odd", data)   # no es cuadrada: se recorta después, eligiendo la parte
             new = prepare_cover(data, side)
-            if new is None or new == data:  # sin portada válida o ya es más pequeña
-                skipped += 1
-                continue
+            if new is None or new == data:   # sin portada válida o ya es más pequeña
+                return ("skip",)
             a = cover_dims(new)
-            last = f"{w}×{h} → {a[0]}×{a[1]} px"
-            self.pending.setdefault(p, {})["_cover"] = new
-            done += 1
+            return ("ok", new, f"{w}×{h} → {a[0]}×{a[1]} px")
+
+        if len(paths) > 8:   # muchas (cientos o miles): con barra de progreso, sin que salga «No responde»
+            res = self.run_batch(f"Redimensionando {len(paths)} portadas…", paths, one)
+            results = [(it, r if err is None else ("skip",)) for it, r, err in res]
+        else:
+            results = []
+            for p in paths:
+                try:
+                    results.append((p, one(p)))
+                except Exception:
+                    note_quiet()
+                    results.append((p, ("skip",)))
+        done, skipped, last, odd = 0, 0, "", []
+        for p, r in results:
+            if r[0] == "ok":
+                self.pending.setdefault(p, {})["_cover"] = r[1]
+                last = r[2]
+                done += 1
+            elif r[0] == "odd":
+                odd.append((p, r[1]))
+            else:
+                skipped += 1
         cropped, auto_side = 0, None
         for i, (p, data) in enumerate(odd):
-            if auto_side:   # «recortar centradas las demás»
-                img = QImage.fromData(data)
-                x, y, s_ = covercrop.centered_square(img.width(), img.height())
-                self.pending.setdefault(p, {})["_cover"] = covercrop.crop_square(img, x, y, s_, auto_side)
-                cropped += 1
-                continue
+            if auto_side:   # «recortar centradas las demás»: el resto de golpe, en segundo plano
+                rest = odd[i:]
+
+                def crop_one(item, side_=auto_side):
+                    img = QImage.fromData(item[1])
+                    x, y, s_ = covercrop.centered_square(img.width(), img.height())
+                    return covercrop.crop_square(img, x, y, s_, side_)
+                res = (self.run_batch(f"Recortando {len(rest)} portadas…", rest, crop_one) if len(rest) > 8 else
+                       [(it, crop_one(it), None) for it in rest])
+                for it, r, err in res:
+                    if err is None and r:
+                        self.pending.setdefault(it[0], {})["_cover"] = r
+                        cropped += 1
+                    else:
+                        skipped += 1
+                break
             dlg = covercrop.CropDialog(self, data, side, os.path.basename(p), len(odd) - i - 1)
             i18n.retranslate(dlg)
             dlg.exec()
@@ -949,20 +978,24 @@ class EditMixin:
                 folder = QFileDialog.getExistingDirectory(self, "Carpeta donde guardar las portadas")
                 if not folder:
                     return
-                saved = 0
-                for p in paths:
+                lock = threading.Lock()
+
+                def save_one(p):   # en segundo plano: con cientos de canciones no se traba la ventana
                     data = self.cover_data_of(p)
                     if not data:
-                        continue
+                        return False
                     ext = ".png" if mime_of(data) == "image/png" else ".jpg"
                     base = os.path.splitext(os.path.basename(p))[0]
-                    dst, n = os.path.join(folder, base + ext), 2
-                    while os.path.exists(dst):
-                        dst = os.path.join(folder, f"{base} ({n}){ext}")
-                        n += 1
-                    with open(dst, "wb") as fh:
-                        fh.write(data)
-                    saved += 1
+                    with lock:
+                        dst, n = os.path.join(folder, base + ext), 2
+                        while os.path.exists(dst):
+                            dst = os.path.join(folder, f"{base} ({n}){ext}")
+                            n += 1
+                        with open(dst, "wb") as fh:
+                            fh.write(data)
+                    return True
+                res = self.run_batch(f"Guardando {len(paths)} portadas…", paths, save_one)
+                saved = sum(1 for _p, r, err in res if err is None and r)
                 self.statusBar().showMessage(f"{saved} portada(s) guardada(s) en {folder}")
         except OSError as e:
             QMessageBox.warning(self, "Error", str(e))
