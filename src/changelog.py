@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.67', [
+        'Abajo a la izquierda se ve siempre cuántas canciones hay y cuántas tienes seleccionadas («🎵 38 de 120 seleccionadas», delante de los avisos), y se actualiza al seleccionar, buscar o eliminar. Los demás avisos («9 archivo(s) guardado(s)»…) ya no lo tapan.',
+    ]),
     ('2.66', [
         'Deshacer ahora es Ctrl+Z (como en todos los programas) y hay Rehacer con Ctrl+Y: si deshiciste algo sin querer, lo vuelve a hacer (mover, renombrar, eliminar o guardar etiquetas). Mientras escribes en un recuadro de texto, Ctrl+Z sigue deshaciendo lo escrito. Ctrl+Alt+Z también sigue funcionando.',
         'Clic derecho en el fondo (fuera de las canciones) o en el árbol de carpetas: «Deshacer: …» y «Rehacer: …» diciendo qué deshará o rehará. El menú Edición también lo dice.',

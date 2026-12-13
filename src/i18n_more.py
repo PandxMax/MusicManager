@@ -2364,3 +2364,15 @@ ROWS += [
      'Some of those songs have unsaved changes (in orange). Redoing will lose them.\n\nContinue?',
      'У некоторых из этих песен есть несохранённые изменения (оранжевые). При повторе они пропадут.\n\nПродолжить?'),
 ]
+
+ROWS += [
+    ('Abajo a la izquierda se ve siempre cuántas canciones hay y cuántas tienes seleccionadas («🎵 38 de 120 seleccionadas»), y se actualiza al seleccionar, buscar o eliminar. Los demás avisos («9 archivo(s) guardado(s)»…) ya no lo tapan.',
+     'Bottom left always shows how many songs there are and how many you have selected ("🎵 38 of 120 selected"), updated when selecting, searching or deleting. Other messages ("9 file(s) saved"…) no longer cover it.',
+     'Слева внизу всегда видно, сколько песен и сколько выбрано («🎵 38 из 120 выбрано»); обновляется при выборе, поиске и удалении. Другие сообщения («Сохранено файлов: 9»…) его больше не закрывают.'),
+    ('🎵 %s de %s seleccionadas',
+     '🎵 %s of %s selected',
+     '🎵 выбрано %s из %s'),
+    ('🎵 %s canciones',
+     '🎵 %s songs',
+     '🎵 песен: %s'),
+]

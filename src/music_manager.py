@@ -173,7 +173,33 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         # los mensajes de la barra de estado también se traducen
         self._sb = self.statusBar()
         _show_msg = self._sb.showMessage
-        self._sb.showMessage = lambda m, t=0: _show_msg(T(m), t)
+        # a la izquierda, siempre delante del mensaje: cuántas canciones hay y cuántas están elegidas
+        # («🎵 38 de 120 seleccionadas · 9 archivo(s) guardado(s).»). Ningún aviso lo tapa.
+        self._sel_text, self._sb_msg, self._sb_busy = "", "", False
+
+        def compose():
+            a, b = self._sel_text, self._sb_msg
+            return f"{a}   ·   {b}" if a and b else (a or b)
+
+        def show_msg(m, t=0):
+            self._sb_msg = T(m) if m else ""
+            self._sb_busy = True
+            try:
+                _show_msg(compose(), t)
+            finally:
+                self._sb_busy = False
+
+        def on_msg_changed(m):   # el aviso caducó o se borró: queda el contador
+            if not m and not self._sb_busy and self._sel_text:
+                self._sb_msg = ""
+                self._sb_busy = True
+                try:
+                    _show_msg(compose(), 0)
+                finally:
+                    self._sb_busy = False
+        self._sb.showMessage = show_msg
+        self._sb.messageChanged.connect(on_msg_changed)
+        self._sb_refresh = lambda: show_msg(self._sb_msg)
         self.statusBar().addPermanentWidget(self.pend_lbl)
         self._pend_added = True
 
@@ -217,6 +243,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
                                         and not (self.edited or self.lyrics_edited) and self.on_select())
         self.sel_timer.timeout.connect(self.on_select)
         self.list.itemSelectionChanged.connect(self.schedule_select)
+        self.list.itemSelectionChanged.connect(self.update_sel_count)
         self.list.itemSelectionChanged.connect(lambda: getattr(self, "xfer_timer", None) and self.xfer_timer.start())
         self.list.selection_done.connect(self.on_select)
         self.list.dropped.connect(self.defer_move)

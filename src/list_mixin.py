@@ -261,7 +261,8 @@ class ListMixin:
         self.list.overlay.setVisible(self.list.count() == 0)
         self.thumbs.request(self.gen, self.thumb_queue)
         self.apply_filter(self.search.text())
-        self.statusBar().showMessage(f"{os.path.basename(os.path.normpath(path)) or path} · {len(files)} canciones")
+        self.update_sel_count()
+        self.statusBar().showMessage(f"{os.path.basename(os.path.normpath(path)) or path}")
         if self._resort_pending and not self._thumb_left:
             self._resort_pending = False
         self.update_watch()
@@ -474,6 +475,24 @@ class ListMixin:
             self.filter_bar.hide()
             self.list.overlay.setText("Aquí no hay música todavía.\n\nElige otra carpeta a la izquierda o pega archivos con Ctrl+V.")
             self.list.overlay.setVisible(self.list.count() == 0)
+        self.update_sel_count()
+
+    def update_sel_count(self):
+        """Abajo, siempre: «🎵 38 de 120 seleccionadas» (o «120 canciones» si no hay ninguna elegida)."""
+        if not hasattr(self, "_sb_refresh"):
+            return
+        total = sel = 0
+        for r in range(self.list.count()):
+            it = self.list.item(r)
+            if it.isHidden() or it.data(KIND_ROLE) == "dir":
+                continue
+            total += 1
+            if it.isSelected():
+                sel += 1
+        txt = T(f"🎵 {sel} de {total} seleccionadas") if sel else (T(f"🎵 {total} canciones") if total else "")
+        if txt != self._sel_text:
+            self._sel_text = txt
+            self._sb_refresh()
 
     def schedule_select(self):
         """Espera a que termines de seleccionar antes de leer datos (evita la lentitud)."""

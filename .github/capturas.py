@@ -1748,6 +1748,13 @@ try:
     w.list_menu(QPoint(w.list.viewport().width() - 5, w.list.viewport().height() - 5))
     mm.TMenu.exec = orig_exec
     print("menu fondo:", ascii(m_items[:3]), flush=True)
+    w.list.clearSelection(); wait(100); c0 = w.statusBar().currentMessage()
+    w.list.selectAll(); wait(100); c1 = w.statusBar().currentMessage()
+    w.statusBar().showMessage("9 archivo(s) guardado(s)."); wait(100); c2 = w.statusBar().currentMessage()
+    w.statusBar().showMessage("dura poco", 300); wait(700); c3 = w.statusBar().currentMessage()
+    print("conteo:", ascii((c0, c1, c2, c3)), flush=True)
+    assert "seleccionadas" in c1 and "seleccionadas" in c2 and "guardado" in c2 and "seleccionadas" in c3
+    shot(w, "18_conteo_seleccion")
 except Exception:
     print("FALLO rehacer", ascii(traceback.format_exc()), flush=True)
 # ---------------- modo sencillo

@@ -996,6 +996,7 @@ class FilesMixin:
                 pth = it.data(0, PATH_ROLE)
                 if pth and os.path.normcase(os.path.normpath(pth)) in gone:
                     it.setHidden(True)
+        self.update_sel_count()
         self.statusBar().showMessage(T(f"Eliminando {len(paths)} elemento(s)…"))
         w = DeleteWorker(paths, send2trash)
         redoing = getattr(self, "_redoing", False)
