@@ -556,7 +556,13 @@ class FilesMixin:
         if not m:
             return t
         rest = t[m.end():].strip()
-        if not rest or rest[0].isdigit():
+        if not rest:
+            return t
+        # ¿lo que queda empieza con otro número suelto? («9-1-1», «1 2 3…»): entonces no era una numeración.
+        # Pero un nombre que empieza con cifra y sigue con letras sí se acepta («09. 3BallMTY…», «01. 2Pac…»),
+        # y con un número con cero delante y punto («09. 50 Cent…») está claro que es la pista.
+        strong = re.match(r"\s*0\d\s*[.)]", t) or re.match(r"\s*\d{1,2}\s*[-–_]\s*\d{1,3}\s*[.)]", t)
+        if not strong and re.match(r"\d+(?:[\s.,:\-–_)]|$)", rest):
             return t
         return rest
 

@@ -2376,3 +2376,9 @@ ROWS += [
      '🎵 %s songs',
      '🎵 песен: %s'),
 ]
+
+ROWS += [
+    ('«Quitar paréntesis» → «Numeración al principio» ahora quita el número aunque el nombre empiece con una cifra: «09. 3BallMTY, Morenito de Fuego - Tu Carita» → «3BallMTY, Morenito de Fuego - Tu Carita», «09. 50 Cent - …» → «50 Cent - …». Sigue sin tocar títulos que son números de verdad («7 Rings», «9-1-1»).',
+     '"Remove parentheses" → "Numbering at the start" now removes the number even when the name starts with a digit: "09. 3BallMTY, Morenito de Fuego - Tu Carita" → "3BallMTY, Morenito de Fuego - Tu Carita", "09. 50 Cent - …" → "50 Cent - …". Titles that really are numbers ("7 Rings", "9-1-1") are still left alone.',
+     '«Убрать скобки» → «Нумерация в начале» теперь убирает номер, даже если имя начинается с цифры: «09. 3BallMTY, Morenito de Fuego - Tu Carita» → «3BallMTY, Morenito de Fuego - Tu Carita», «09. 50 Cent - …» → «50 Cent - …». Названия, которые действительно числа («7 Rings», «9-1-1»), не трогаются.'),
+]

@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.68', [
+        '«Quitar paréntesis» → «Numeración al principio» ahora quita el número aunque el nombre empiece con una cifra: «09. 3BallMTY, Morenito de Fuego - Tu Carita» → «3BallMTY, Morenito de Fuego - Tu Carita», «09. 50 Cent - …» → «50 Cent - …». Sigue sin tocar títulos que son números de verdad («7 Rings», «9-1-1»).',
+    ]),
     ('2.67', [
         'Abajo a la izquierda se ve siempre cuántas canciones hay y cuántas tienes seleccionadas («🎵 38 de 120 seleccionadas», delante de los avisos), y se actualiza al seleccionar, buscar o eliminar. Los demás avisos («9 archivo(s) guardado(s)»…) ya no lo tapan.',
     ]),
