@@ -620,10 +620,11 @@ class EditMixin:
 
         import tagundo
         undo = tagundo.begin(f"Guardar etiquetas de {len(self.pending)} canción(es)")
+        self.clear_redo()
 
         def write_one(item):
             path, ch = item
-            undo.add(path)   # cómo estaban, para poder deshacerlo con Ctrl+Alt+Z
+            undo.add(path)   # cómo estaban, para poder deshacerlo con Ctrl+Z
             sk = set()
             easy = {k: v for k, v in ch.items() if k in EASY_KEYS or k in MB_KEYS}
             if easy:

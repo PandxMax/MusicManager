@@ -1,7 +1,7 @@
 """Deshacer cambios de etiquetas ya guardados (título, artista, género, letra, portada…).
 
 Antes de guardar, se copia cómo estaban las etiquetas de cada canción (en una carpeta temporal, no en memoria:
-con 500 portadas serían cientos de MB). Ctrl+Alt+Z las deja como estaban. Se guardan los últimos 10 guardados;
+con 500 portadas serían cientos de MB). Ctrl+Z las deja como estaban. Se guardan los últimos 10 guardados;
 al cerrar el programa se borra todo.
 
 Solo se copian las etiquetas; el audio no se toca nunca. Formatos: MP3, FLAC, OGG/Opus, M4A/MP4, WAV y AIFF."""

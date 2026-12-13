@@ -898,6 +898,8 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
                 m.addSeparator()
                 m.addAction("✏️ Renombrar (F2)", lambda: self.rename_folder(p, tree))
                 m.addAction("🗑 Eliminar", self.delete_selected)
+        m.addSeparator()
+        self.add_undo_actions(m)
         m.exec(tree.viewport().mapToGlobal(pos))
 
     def list_menu(self, pos):
@@ -969,7 +971,9 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
                     om = m.addMenu(icons.vicon("swap", ctx="menu"), T(f"Al otro árbol ({dn})"))
                     om.addAction(T("➡ Enviar (mover)"), lambda: self.xfer(True))
                     om.addAction(T("📋 Copiar"), lambda: self.xfer(False))
-        else:
+        else:   # clic derecho en el fondo (fuera de las canciones)
+            self.add_undo_actions(m)
+            m.addSeparator()
             m.addAction("📥 Pegar aquí (Ctrl+V)", self.paste_here)
             m.addAction("➕ Nueva carpeta aquí", lambda: self.new_folder(self.current_dir))
         m.addSeparator()
@@ -1207,8 +1211,19 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         e.addAction(self.act("✂️ Cortar\tCtrl+X", lambda: self.clip_set("cut")))
         e.addAction(self.act("📋 Copiar\tCtrl+C", lambda: self.clip_set("copy")))
         e.addAction(self.act("📥 Pegar\tCtrl+V", self.paste_here))
-        e.addAction(self.act("↩ Deshacer último cambio\tCtrl+Alt+Z", self.undo_fs,
-                             "Deshace lo último: mover, renombrar, eliminar (lo saca de la papelera) o guardar etiquetas"))
+        self.act_undo = self.act("↩ Deshacer\tCtrl+Z", self.undo_fs,
+                                 "Deshace lo último: mover, renombrar, eliminar (lo saca de la papelera) o guardar etiquetas")
+        self.act_redo = self.act("↪ Rehacer\tCtrl+Y", self.redo_fs, "Vuelve a hacer lo último que deshiciste")
+        e.addAction(self.act_undo)
+        e.addAction(self.act_redo)
+
+        def upd_undo():   # el menú dice qué se deshará / rehará
+            u, r = self.next_undo(), self.next_redo()
+            self.act_undo.setText(T("↩ Deshacer") + (f": {u[1]}" if u else "") + "\tCtrl+Z")
+            self.act_undo.setEnabled(u is not None)
+            self.act_redo.setText(T("↪ Rehacer") + (f": {r[1]}" if r else "") + "\tCtrl+Y")
+            self.act_redo.setEnabled(r is not None)
+        e.aboutToShow.connect(upd_undo)
         e.addSeparator()
         e.addAction(self.act("📋 Copiar metadatos\tCtrl+Shift+C", self.copy_meta,
                              "Copia las etiquetas y la portada de la canción elegida"))
@@ -1217,7 +1232,11 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         QShortcut(QKeySequence("Ctrl+Shift+C"), self, activated=self.copy_meta)
         QShortcut(QKeySequence("Ctrl+M"), self, activated=lambda: self.enter_mini(False))
         QShortcut(QKeySequence("Ctrl+Shift+M"), self, activated=lambda: self.enter_mini(True))
-        QShortcut(QKeySequence("Ctrl+Alt+Z"), self, activated=self.undo_fs)
+        # Ctrl+Z / Ctrl+Y: deshacer y rehacer. Escribiendo en un recuadro de texto, Ctrl+Z deshace lo escrito (no esto).
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_fs)
+        QShortcut(QKeySequence("Ctrl+Alt+Z"), self, activated=self.undo_fs)   # el atajo de antes sigue valiendo
+        QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.redo_fs)
+        QShortcut(QKeySequence("Ctrl+Shift+Z"), self, activated=self.redo_fs)
         QShortcut(QKeySequence("Ctrl+Shift+V"), self, activated=self.paste_meta)
         e.addSeparator()
         e.addAction(self.act("✏️ Renombrar\tF2", self.rename_current))

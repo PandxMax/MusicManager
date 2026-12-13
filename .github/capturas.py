@@ -1708,6 +1708,48 @@ try:
     print("redimensionar guardado:", {mm.cover_dims(mm.inspect_file(p)["cover"]) for p in w.cur_paths}, flush=True)
 except Exception:
     print("FALLO redimensionar", ascii(traceback.format_exc()), flush=True)
+# ---------------- Ctrl+Z / Ctrl+Y (deshacer y rehacer)
+try:
+    from PyQt6.QtTest import QTest
+    zd = os.path.join(root, "Rehacer"); os.makedirs(os.path.join(zd, "Destino"), exist_ok=True)
+    src0 = os.path.join(root, "MuchosCopia", sorted(os.listdir(os.path.join(root, "MuchosCopia")))[0])
+    a = os.path.join(zd, "Mover.mp3"); shutil.copy(src0, a)
+    w.load_folder(zd); wait(500)
+    w.move_items([a], os.path.join(zd, "Destino")); wait(300)
+    b = os.path.join(zd, "Destino", "Mover.mp3")
+    print("rehacer: movido", os.path.exists(b), "siguiente deshacer:", ascii(w.next_undo()), flush=True)
+    w.list.setFocus(); QTest.keyClick(w.list, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier); wait(400)
+    print("rehacer: tras Ctrl+Z", os.path.exists(a), "rehacer:", ascii(w.next_redo()), flush=True)
+    assert os.path.exists(a) and w.next_redo()
+    w.list.setFocus(); QTest.keyClick(w.list, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier); wait(400)
+    print("rehacer: tras Ctrl+Y", os.path.exists(b), flush=True)
+    assert os.path.exists(b)
+    w.undo_fs(); wait(300); assert os.path.exists(a)
+    # etiquetas: guardar, deshacer, rehacer
+    w.load_folder(zd); wait(500)
+    w.pending[a] = {"title": "Nuevo titulo"}; w.save_all(); wait(500)
+    t1 = mm.read_tags(a)["title"]
+    w.undo_fs(); wait(400); t2 = mm.read_tags(a)["title"]
+    w.redo_fs(); wait(400); t3 = mm.read_tags(a)["title"]
+    print("rehacer etiquetas:", ascii((t1, t2, t3)), flush=True)
+    assert t1 == "Nuevo titulo" and t2 != "Nuevo titulo" and t3 == "Nuevo titulo"
+    # un recuadro de texto con el foco: Ctrl+Z deshace lo escrito, no los archivos
+    w.undo_fs(); wait(300)
+    le = w.inputs["comment"]; le.setFocus(); le.setText(""); QTest.keyClicks(le, "hola"); wait(100)
+    nr = w.next_redo()
+    QTest.keyClick(le, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier); wait(300)
+    print("rehacer recuadro:", ascii(le.text()), "rehacer intacto:", w.next_redo() == nr, flush=True)
+    # menú del fondo
+    m_items = []
+    orig_exec = mm.TMenu.exec
+    def fake_exec(self_, *a_):
+        m_items.extend(x.text() for x in self_.actions())
+    mm.TMenu.exec = fake_exec
+    w.list_menu(QPoint(w.list.viewport().width() - 5, w.list.viewport().height() - 5))
+    mm.TMenu.exec = orig_exec
+    print("menu fondo:", ascii(m_items[:3]), flush=True)
+except Exception:
+    print("FALLO rehacer", ascii(traceback.format_exc()), flush=True)
 # ---------------- modo sencillo
 try:
     w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte")) if os.path.isdir(os.path.join(root, "Synthpop", "Aurora Norte")) else None

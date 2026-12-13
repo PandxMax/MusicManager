@@ -111,7 +111,7 @@ class FoldersByDialog(QDialog):
             info = QLabel(T("Crea dentro de la carpeta una carpeta por cada artista y mete ahí sus canciones. El artista "
                             "se toma de las etiquetas o, si falta, del nombre del archivo («03. Artista - Canción»). "
                             "Primero ves cómo quedará; no se mueve nada hasta que pulses el botón, y luego se puede "
-                            "deshacer con Ctrl+Alt+Z."))
+                            "deshacer con Ctrl+Z."))
         else:
             info = QLabel(T("Reparte las canciones elegidas en carpetas según sus datos. Elige hasta tres niveles "
                             "(por ejemplo Género → Intérprete → Álbum). Primero ves cómo quedará; no se mueve nada hasta "
@@ -354,7 +354,7 @@ class FoldersByDialog(QDialog):
     def finished_ok(self, ok, fails, moved=None):
         self.worker = None
         if moved and not self.copy.isChecked():
-            try:   # Ctrl+Alt+Z lo devuelve todo a su sitio
+            try:   # Ctrl+Z lo devuelve todo a su sitio
                 self.main.push_undo(T("separar en carpetas"), moved)
             except Exception:
                 pass

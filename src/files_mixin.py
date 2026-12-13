@@ -1,4 +1,4 @@
-"""Operaciones con archivos: mover, copiar, pegar, borrar, renombrar, deshacer (Ctrl+Alt+Z) y trabajos por lotes en segundo plano.
+"""Operaciones con archivos: mover, copiar, pegar, borrar, renombrar, deshacer (Ctrl+Z) y rehacer (Ctrl+Y) y trabajos por lotes en segundo plano.
 
 Parte de la ventana principal (clase Main en music_manager.py): Main hereda de esta clase."""
 import sys, os, json, re, shutil, time, threading, unicodedata, base64, html, urllib.request, urllib.error, urllib.parse
@@ -123,9 +123,19 @@ class FilesMixin:
         if pairs:
             self.fs_undo.append((label, pairs, time.time()))
             del self.fs_undo[:-20]
+            self.clear_redo()
 
-    def undo_fs(self):
-        """Ctrl+Alt+Z: deshace lo último que se hizo: mover/renombrar, guardar etiquetas o eliminar (a la papelera)."""
+    # ---- deshacer / rehacer (Ctrl+Z / Ctrl+Y) -------------------------------------------------------------
+    def clear_redo(self):
+        """Algo nuevo después de deshacer: lo deshecho ya no se puede rehacer (como en cualquier programa)."""
+        if not getattr(self, "_redoing", False):
+            for kind, _label, data in getattr(self, "redo_stack", []):
+                if kind == "tags":
+                    data.drop()
+            self.redo_stack = []
+
+    def next_undo(self):
+        """(tipo, descripción) de lo que deshará Ctrl+Z, o None."""
         import tagundo
         t_tags = tagundo.latest_time()
         t_fs = self.fs_undo[-1][2] if self.fs_undo and len(self.fs_undo[-1]) > 2 else (0 if self.fs_undo else None)
@@ -133,9 +143,22 @@ class FilesMixin:
         t_del = tu[-1][2] if tu else None
         cands = [(t, k) for t, k in ((t_tags, "tags"), (t_fs, "fs"), (t_del, "del")) if t is not None]
         if not cands:
+            return None
+        kind = max(cands)[1]
+        label = (tagundo._groups[-1].label if kind == "tags" else tu[-1][0] if kind == "del" else self.fs_undo[-1][0])
+        return kind, label
+
+    def next_redo(self):
+        rs = getattr(self, "redo_stack", [])
+        return (rs[-1][0], rs[-1][1]) if rs else None
+
+    def undo_fs(self):
+        """Ctrl+Z: deshace lo último que se hizo: mover/renombrar, guardar etiquetas o eliminar (a la papelera)."""
+        nxt = self.next_undo()
+        if nxt is None:
             self.statusBar().showMessage(T("No hay nada que deshacer."))
             return
-        kind = max(cands)[1]
+        kind = nxt[0]
         if kind == "tags":
             return self.undo_tags()
         if kind == "del":
@@ -143,6 +166,7 @@ class FilesMixin:
         label, pairs = self.fs_undo.pop()[:2]
         self.release_if([a for a, _ in pairs])
         ok, errors = 0, []
+        redo_pairs = []
         for now, before in reversed(pairs):
             try:
                 if not os.path.exists(now):
@@ -156,8 +180,11 @@ class FilesMixin:
                 if os.path.isfile(before):
                     self.retarget(now, before)
                 ok += 1
+                redo_pairs.append((before, now))   # para rehacer: volver a llevarlo de «before» a «now»
             except Exception as e:
                 errors.append(f"{os.path.basename(now)}: {e}")
+        if redo_pairs:
+            self.redo_stack = getattr(self, "redo_stack", []) + [("fs", label, list(reversed(redo_pairs)))]
         cd = self.current_dir
         while cd and not os.path.isdir(cd):
             cd = os.path.dirname(cd)
@@ -178,6 +205,9 @@ class FilesMixin:
             ok, errors = trashundo.restore(paths)
         except Exception as e:
             ok, errors = 0, [str(e)]
+        back_all = [p for p in paths if os.path.exists(p)]
+        if back_all:   # rehacer = volver a mandarlo a la papelera
+            self.redo_stack = getattr(self, "redo_stack", []) + [("del", label, back_all)]
         self._watch_paused_until = 0
         self.after_fs_change()
         self.update_watch()
@@ -209,6 +239,13 @@ class FilesMixin:
         except Exception:
             note_quiet()
         from core import _save
+        # antes de dejarlas como estaban, se copia cómo están ahora: así Ctrl+Y (rehacer) puede volver a esto
+        redo_g = tagundo.Group(g.label)
+        if len(paths) >= 6:
+            self.run_batch(f"Preparando deshacer de {len(paths)} canciones…", paths, redo_g.add)
+        else:
+            for p in paths:
+                redo_g.add(p)
         if len(paths) >= 6:   # muchas: en segundo plano con barra de progreso
             res = self.run_batch(f"Deshaciendo {len(paths)} canciones…", list(g.items.items()),
                                  lambda it: tagundo.undo_one(it, _save))
@@ -226,9 +263,113 @@ class FilesMixin:
         self.refresh_shell(paths)
         if self.current_dir:
             self.load_folder(self.current_dir, select=self.selected_paths() or None)
+        if redo_g.items:
+            self.redo_stack = getattr(self, "redo_stack", []) + [("tags", g.label, redo_g)]
+        else:
+            redo_g.drop()
         self.statusBar().showMessage(T(f"Deshecho: {g.label} ({ok} canción(es) con sus etiquetas de antes)."))
         if errors:
             QMessageBox.warning(self, T("No se pudo deshacer todo"), "\n".join(errors[:20]))
+
+    def redo_fs(self):
+        """Ctrl+Y: vuelve a hacer lo último que se deshizo."""
+        rs = getattr(self, "redo_stack", [])
+        if not rs:
+            self.statusBar().showMessage(T("No hay nada que rehacer."))
+            return
+        kind, label, data = rs.pop()
+        self._redoing = True
+        try:
+            if kind == "fs":
+                self._redo_moves(label, data)
+            elif kind == "del":
+                self.delete_paths(data, confirm=False, label=label)
+            elif kind == "tags":
+                self._redo_tags(label, data)
+        finally:
+            self._redoing = False
+
+    def _redo_moves(self, label, pairs):
+        self.release_if([a for a, _ in pairs])
+        ok, errors, undo = 0, [], []
+        for src, dst in pairs:
+            try:
+                if not os.path.exists(src):
+                    errors.append(T(f"«{os.path.basename(src)}» ya no está donde quedó."))
+                    continue
+                if os.path.exists(dst):
+                    errors.append(T(f"Ya hay otro «{os.path.basename(dst)}» en ese lugar."))
+                    continue
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                self.fs_retry(shutil.move, src, dst)
+                if os.path.isfile(dst):
+                    self.retarget(src, dst)
+                undo.append((dst, src))
+                ok += 1
+            except Exception as e:
+                errors.append(f"{os.path.basename(src)}: {e}")
+        self.push_undo(label, undo)   # Ctrl+Z lo vuelve a deshacer
+        cd = self.current_dir
+        while cd and not os.path.isdir(cd):
+            cd = os.path.dirname(cd)
+        self.current_dir = cd
+        self.after_fs_change()
+        self.statusBar().showMessage(T(f"Rehecho: {label} ({ok} elemento(s))."))
+        if errors:
+            QMessageBox.warning(self, T("No se pudo rehacer todo"), "\n".join(errors[:20]))
+
+    def _redo_tags(self, label, grp):
+        import tagundo
+        import libindex
+        from core import _save
+        paths = list(grp.items)
+        if any(self.pending.get(p) for p in paths):
+            q = QMessageBox.question(self, T("Rehacer"), T(
+                "Algunas de esas canciones tienen cambios sin guardar (en naranja). Al rehacer se pierden.\n\n¿Seguir?"))
+            if q != QMessageBox.StandardButton.Yes:
+                self.redo_stack.append(("tags", label, grp))
+                return
+        self.release_if(paths)
+        undo = tagundo.begin(label)   # para que Ctrl+Z pueda deshacerlo otra vez
+        items = list(grp.items.items())
+
+        def one(it):
+            undo.add(it[0])
+            tagundo.undo_one(it, _save)
+        if len(items) >= 6:
+            res = self.run_batch(f"Rehaciendo {len(items)} canciones…", items, one)
+            ok = sum(1 for _it, _r, err in res if err is None)
+            errors = [f"{os.path.basename(it[0])}: {err}" for it, _r, err in res if err is not None]
+        else:
+            ok, errors = 0, []
+            for it in items:
+                try:
+                    one(it)
+                    ok += 1
+                except Exception as e:
+                    errors.append(f"{os.path.basename(it[0])}: {e}")
+        grp.drop()
+        tagundo.discard_if_empty(undo)
+        for p in paths:
+            libindex.forget(p)
+            self.pending.pop(p, None)
+            self.meta.pop(p, None)
+            self.tags_cache.pop(p, None)
+            TECH_MEM.pop(p, None)
+        self.refresh_shell(paths)
+        if self.current_dir:
+            self.load_folder(self.current_dir, select=self.selected_paths() or None)
+        self.statusBar().showMessage(T(f"Rehecho: {label} ({ok} canción(es))."))
+        if errors:
+            QMessageBox.warning(self, T("No se pudo rehacer todo"), "\n".join(errors[:20]))
+
+    def add_undo_actions(self, m):
+        """«Deshacer …» y «Rehacer …» con lo que harían, para el menú del clic derecho."""
+        u, r = self.next_undo(), self.next_redo()
+        a = m.addAction(T("↩ Deshacer") + (f": {u[1]}" if u else "") + "\tCtrl+Z", self.undo_fs)
+        a.setEnabled(u is not None)
+        b = m.addAction(T("↪ Rehacer") + (f": {r[1]}" if r else "") + "\tCtrl+Y", self.redo_fs)
+        b.setEnabled(r is not None)
 
     def move_items(self, paths, target):
         target = os.path.normpath(target)
@@ -829,13 +970,13 @@ class FilesMixin:
             QMessageBox.warning(self, "Algunos elementos no se copiaron", "\n".join(errors[:30]))
         self.after_fs_change()
 
-    def delete_paths(self, paths):
+    def delete_paths(self, paths, confirm=True, label=None):
         paths = [p for p in paths if not (os.path.isdir(p) and self.is_protected(p))]
         if not paths:
             return
         txt = "\n".join(os.path.basename(p) for p in paths[:10]) + ("\n…" if len(paths) > 10 else "")
         how = "a la papelera" if send2trash else "de forma PERMANENTE"
-        ask = int(self.cfg.value("confirm_delete", 1) or 0) or not send2trash  # sin papelera siempre se pregunta
+        ask = (confirm and int(self.cfg.value("confirm_delete", 1) or 0)) or not send2trash  # sin papelera siempre
         if ask and QMessageBox.question(self, "Eliminar", f"¿Eliminar {how}?\n\n{txt}") != QMessageBox.StandardButton.Yes:
             return
         if getattr(self, "_deleting", None) is not None and self._deleting.isRunning():
@@ -857,19 +998,23 @@ class FilesMixin:
                     it.setHidden(True)
         self.statusBar().showMessage(T(f"Eliminando {len(paths)} elemento(s)…"))
         w = DeleteWorker(paths, send2trash)
-        w.done.connect(lambda ok, errors, paths=paths: self.delete_done(paths, ok, errors))
+        redoing = getattr(self, "_redoing", False)
+        w.done.connect(lambda ok, errors, paths=paths: self.delete_done(paths, ok, errors, label, redoing))
         self._deleting = w
         w.start()
 
-    def delete_done(self, paths, ok, errors):
+    def delete_done(self, paths, ok, errors, label=None, redoing=False):
         self._watch_paused_until = 0
         gone = [p for p in paths if not os.path.exists(p)]
-        if gone and send2trash and sys.platform == "win32":   # a la papelera: se puede deshacer con Ctrl+Alt+Z
+        if gone and send2trash and sys.platform == "win32":   # a la papelera: se puede deshacer con Ctrl+Z
             if not hasattr(self, "trash_undo"):
                 self.trash_undo = []
             what = os.path.basename(gone[0]) if len(gone) == 1 else f"{len(gone)} elementos"
-            self.trash_undo.append((f"eliminar «{what}»" if len(gone) == 1 else f"eliminar {what}", gone, time.time()))
+            label = label or (f"eliminar «{what}»" if len(gone) == 1 else f"eliminar {what}")
+            self.trash_undo.append((label, gone, time.time()))
             del self.trash_undo[:-20]
+            if not redoing:
+                self.clear_redo()
         for p in paths:
             if not os.path.exists(p):
                 for d in (self.pending, self.meta, self.tags_cache, self.suggestions):
@@ -877,7 +1022,7 @@ class FilesMixin:
                 self.chosen.discard(p)
         self.after_fs_change()
         self.update_watch()
-        self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s). Ctrl+Alt+Z para deshacer.") if not errors else
+        self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s). Ctrl+Z para deshacer.") if not errors else
                                      T(f"{ok} eliminado(s), {len(errors)} con error."))
         if errors:
             QMessageBox.warning(self, T("Eliminar"), "\n".join(errors[:15]))

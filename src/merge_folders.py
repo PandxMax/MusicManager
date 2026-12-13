@@ -7,7 +7,7 @@ Destino: la biblioteca ordenada por género, con los artistas dentro, a cualquie
 Cada carpeta de artista del origen se «sobrepone» a la del mismo artista en el destino: su contenido pasa allí
 (las subcarpetas de álbum también se juntan) y la carpeta del origen desaparece si queda vacía. Los artistas que
 no existen en el destino se pueden mandar a un género a mano o dejar donde están. Antes se ve todo en una tabla;
-luego se puede deshacer con Ctrl+Alt+Z."""
+luego se puede deshacer con Ctrl+Z."""
 import os, re, shutil, unicodedata
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QLineEdit,
@@ -128,7 +128,7 @@ class MergeFoldersDialog(QDialog):
                         "canciones y álbumes pasan allí y la carpeta vacía desaparece. Las canciones sueltas (sin "
                         "carpeta) van a la carpeta de su artista según sus etiquetas o su nombre. Los artistas que no "
                         "están en la biblioteca puedes mandarlos a un género o dejarlos donde están. No se mueve nada "
-                        "hasta que pulses «Unir», y luego se puede deshacer con Ctrl+Alt+Z."))
+                        "hasta que pulses «Unir», y luego se puede deshacer con Ctrl+Z."))
         info.setWordWrap(True)
         v.addWidget(info)
         self.src_le = self._path_row(v, T("Carpeta de artistas (lo que se mueve):"), src or "")

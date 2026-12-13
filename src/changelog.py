@@ -1,6 +1,10 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.66', [
+        'Deshacer ahora es Ctrl+Z (como en todos los programas) y hay Rehacer con Ctrl+Y: si deshiciste algo sin querer, lo vuelve a hacer (mover, renombrar, eliminar o guardar etiquetas). Mientras escribes en un recuadro de texto, Ctrl+Z sigue deshaciendo lo escrito. Ctrl+Alt+Z también sigue funcionando.',
+        'Clic derecho en el fondo (fuera de las canciones) o en el árbol de carpetas: «Deshacer: …» y «Rehacer: …» diciendo qué deshará o rehará. El menú Edición también lo dice.',
+    ]),
     ('2.65', [
         'Redimensionar portadas con cientos o miles de canciones ya no traba el programa («No responde»): las portadas se leen y se reducen en segundo plano con una barra «12 / 1559 · canción». Lo mismo al recortar en cuadrado «todas las demás», al guardar muchas portadas como imágenes y al buscar letras para muchas canciones.',
     ]),
