@@ -164,6 +164,9 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             a.triggered.connect(lambda _=False, c=code: self.set_language(c))
         self.lang_btn.setMenu(lm)
         cwl.addWidget(self.lang_btn)
+        # aviso discreto de versión nueva («⬆ Actualización 2.xx disponible»): oculto hasta que haya una
+        self.upd_btn = self.make_update_button()
+        cwl.addWidget(self.upd_btn)
         self.kofi_btn = self.make_kofi_button("Apoyar")   # ☕ apoyar el programa en Ko-fi
         cwl.addWidget(self.kofi_btn)
         cwl.addWidget(self.search)
@@ -175,31 +178,45 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         _show_msg = self._sb.showMessage
         # a la izquierda, siempre delante del mensaje: cuántas canciones hay y cuántas están elegidas
         # («🎵 38 de 120 seleccionadas · 9 archivo(s) guardado(s).»). Ningún aviso lo tapa.
-        self._sel_text, self._sb_msg, self._sb_busy = "", "", False
+        self._sel_text, self._sb_msg, self._sb_busy, self._sb_until = "", "", False, 0.0
+        # show_msg ya traduce el aviso: la barra no se vuelve a traducir entera (ni el contador ni nombres de canciones)
+        self._sb.setProperty("no_i18n", True)
 
         def compose():
             a, b = self._sel_text, self._sb_msg
             return f"{a}   ·   {b}" if a and b else (a or b)
 
-        def show_msg(m, t=0):
-            self._sb_msg = T(m) if m else ""
+        def put(t):
             self._sb_busy = True
             try:
                 _show_msg(compose(), t)
             finally:
                 self._sb_busy = False
 
+        def show_msg(m, t=0):
+            self._sb_msg = T(m) if m else ""
+            # un aviso con tiempo recuerda cuándo caduca: si luego cambia la selección y se redibuja la barra, sigue
+            # con el tiempo que le quedaba (antes se volvía permanente)
+            self._sb_until = time.monotonic() + t / 1000 if (m and t and t > 0) else 0.0
+            put(t)
+
+        def refresh():   # cambió el contador de seleccionadas: se redibuja respetando el tiempo del aviso
+            t = 0
+            if self._sb_msg and self._sb_until:
+                t = int((self._sb_until - time.monotonic()) * 1000)
+                if t <= 0:
+                    self._sb_msg, self._sb_until, t = "", 0.0, 0
+            put(t)
+
         def on_msg_changed(m):   # el aviso caducó o se borró: queda el contador
-            if not m and not self._sb_busy and self._sel_text:
-                self._sb_msg = ""
-                self._sb_busy = True
-                try:
-                    _show_msg(compose(), 0)
-                finally:
-                    self._sb_busy = False
+            if m or self._sb_busy:
+                return
+            self._sb_msg, self._sb_until = "", 0.0
+            if self._sel_text:
+                put(0)
         self._sb.showMessage = show_msg
         self._sb.messageChanged.connect(on_msg_changed)
-        self._sb_refresh = lambda: show_msg(self._sb_msg)
+        self._sb_refresh = refresh
         self.statusBar().addPermanentWidget(self.pend_lbl)
         self._pend_added = True
 
@@ -410,6 +427,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             navbar.addWidget(b)
         self.path_lbl = QLabel("")
         self.path_lbl.setObjectName("hint")
+        self.path_lbl.setProperty("no_i18n", True)   # muestra la ruta de la carpeta: nombres de la usuaria, no se traducen
         self.path_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         navbar.addWidget(self.path_lbl, 1)
         navbar.addSpacing(8)
@@ -448,6 +466,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         fb_l = QHBoxLayout(self.filter_bar)
         fb_l.setContentsMargins(10, 3, 6, 3)
         self.filter_lbl = QLabel("")
+        self.filter_lbl.setProperty("no_i18n", True)   # el texto ya llega traducido con T() y lleva lo que se buscó
         fb_l.addWidget(self.filter_lbl, 1)
         fb_clear = QPushButton(T("Quitar búsqueda"))
         fb_clear.setObjectName("link")
@@ -1197,8 +1216,16 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.cfg.setValue("split_main2", self.main_split.saveState())
         self.cfg.setValue("split_rows2", self.mid_split.saveState())
         self.cfg.setValue("split_cols2", (self.top_split if self.meta_open else self.fold_split).saveState())
+        self._closing = True   # el reproductor separado no vuelve a abrir el editor mientras se cierra todo
+        app_ = QApplication.instance()
+        if app_ is not None:
+            app_.setProperty("closing", True)
         if self.player is not None:
             self.player.stop()
+        try:
+            self.stop_viz_workers(1500)   # análisis del visualizador: que no queden hilos corriendo al salir
+        except Exception:
+            note_quiet()
         try:
             self.music_keys.release_global()
             if self.media is not None:
@@ -1206,6 +1233,10 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         except Exception:
             note_quiet()
         if getattr(self, "mini", None) is not None:
+            try:
+                self.mini.leave()   # reproductor separado abierto: se cierra con el editor
+            except Exception:
+                note_quiet()
             self.mini.shutdown()
         if getattr(getattr(self, "mobile", None), "inner", None) is not None:
             self.mobile.inner.shutdown()
@@ -1382,7 +1413,8 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         a.addAction(self.act("❓ Guía rápida", self.show_guide))
         a.addAction(self.act("⌨ Atajos de teclado", self.show_shortcuts, "Todas las teclas rápidas del programa"))
         a.addAction(self.act("🔄 Buscar actualizaciones…", self.check_updates))
-        self.act_autoupd = self.act("Buscar actualizaciones al abrir el programa", self.toggle_auto_update, "", True)
+        self.act_autoupd = self.act("Buscar actualizaciones automáticamente (al abrir y cada 6 horas)",
+                                    self.toggle_auto_update, "", True)
         self.act_autoupd.setChecked(bool(int(self.cfg.value("auto_update", 1) or 0)))
         a.addAction(self.act_autoupd)
         a.addSeparator()
@@ -1398,6 +1430,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.set_view_mode(str(self.cfg.value("view_mode", "icons") or "icons"), save=False)
         i18n.retranslate(self)
         self.update_lang_btn()
+        self.start_update_timer()   # búsqueda cada 6 h con el programa abierto (si está activada en Ayuda)
         QTimer.singleShot(5000, self.auto_check_updates)
 
 
@@ -1423,10 +1456,15 @@ if __name__ == "__main__":
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MusicManager.App")
         except Exception:
             note_quiet()
+    if os.environ.get("MM_SCALE_SET") == "1":
+        # QT_SCALE_FACTOR lo puso una ventana anterior de este programa (heredado al relanzarlo): se vuelve a calcular
+        os.environ.pop("QT_SCALE_FACTOR", None)
+        os.environ.pop("MM_SCALE_SET", None)
     if not os.environ.get("QT_SCALE_FACTOR"):   # pantallas grandes: todo un poco más grande (Ajustes → Apariencia)
         _f = ui_scale_factor()
         if abs(_f - 1.0) > 0.01:
             os.environ["QT_SCALE_FACTOR"] = f"{_f:.2f}"
+            os.environ["MM_SCALE_SET"] = "1"   # marca: lo puso el programa (no la usuaria a mano)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Music Manager")
     i18n.install_hooks()

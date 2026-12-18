@@ -34,11 +34,22 @@ def _read_info(path):
     return (orig, when) if orig else None
 
 
-def _bins_for(path):
-    """Carpetas de la Papelera (del usuario actual) del disco donde estaba la ruta."""
+def _bins_for(path, cache=None):
+    """Carpetas de la Papelera (del usuario actual) del disco donde estaba la ruta.
+    cache: dict {disco: carpetas} para mirar cada disco una sola vez aunque haya cientos de rutas."""
     drive = os.path.splitdrive(os.path.abspath(path))[0]
     if not drive:
         return []
+    dk = os.path.normcase(drive)
+    if cache is not None and dk in cache:
+        return cache[dk]
+    out = _list_bins(drive)
+    if cache is not None:
+        cache[dk] = out
+    return out
+
+
+def _list_bins(drive):
     root = drive + "\\$Recycle.Bin"
     try:
         subs = os.listdir(root)
@@ -68,13 +79,24 @@ def canon(p):
     return os.path.normcase(os.path.join(d, n))
 
 
-def find(paths):
-    """{ruta original: (archivo $R, archivo $I)} de lo que está en la Papelera (lo más reciente si hay varios)."""
+EPOCH_DIFF = 11644473600   # segundos entre 1601 (fechas de Windows) y 1970 (time.time())
+
+
+def to_filetime(t):
+    """time.time() -> fecha de Windows (centenas de nanosegundos desde 1601), como la guarda el archivo $I."""
+    return int((t + EPOCH_DIFF) * 10_000_000)
+
+
+def find(paths, deleted_at=None):
+    """{ruta original: (archivo $R, archivo $I)} de lo que está en la Papelera. Si hay varios borrados de la misma
+    ruta: el más cercano a deleted_at (time.time() del borrado) si se da, si no el más reciente."""
     want = {canon(p): p for p in paths}
+    target = to_filetime(deleted_at) if deleted_at else None
     best = {}
     seen_bins = set()
+    drive_cache = {}
     for p in paths:
-        for b in _bins_for(p):
+        for b in _bins_for(p, drive_cache):
             if b in seen_bins:
                 continue
             seen_bins.add(b)
@@ -94,16 +116,21 @@ def find(paths):
                 rfile = os.path.join(b, "$R" + n[2:])
                 if not os.path.exists(rfile):
                     continue
-                if key not in best or info[1] > best[key][2]:
-                    best[key] = (rfile, os.path.join(b, n), info[1])
+                if key in best:
+                    old = best[key][2]
+                    better = (abs(info[1] - target) < abs(old - target)) if target is not None else info[1] > old
+                    if not better:
+                        continue
+                best[key] = (rfile, os.path.join(b, n), info[1])
     return {want[k]: (v[0], v[1]) for k, v in best.items()}
 
 
-def restore(paths):
-    """Devuelve a su sitio lo que se pueda. Devuelve (restaurados, [errores])."""
+def restore(paths, deleted_at=None):
+    """Devuelve a su sitio lo que se pueda. Devuelve (restaurados, [errores]).
+    deleted_at: time.time() de cuando se borró (para elegir bien si la misma ruta está varias veces en la Papelera)."""
     if sys.platform != "win32":
         return 0, ["Solo funciona en Windows."]
-    found = find(paths)
+    found = find(paths, deleted_at)
     ok, errors = 0, []
     for p in paths:
         hit = found.get(p)

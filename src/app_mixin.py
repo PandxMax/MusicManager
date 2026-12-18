@@ -36,13 +36,96 @@ from widgets import *  # noqa: F401,F403
 from hotkeys import *  # noqa: F401,F403
 
 
+UPD_EVERY_MS = 6 * 3600 * 1000      # con el programa abierto, se vuelve a mirar si hay versión nueva cada 6 horas
+UPD_RETRY_MS = 25 * 60 * 1000       # si falló (sin internet, GitHub ocupado…), otro intento a los 25 minutos
+UPD_RETRY_MAX = 3                   # como mucho 3 reintentos seguidos; luego espera a la búsqueda de cada 6 horas
+INNO_APP_ID = "{6E0B7C1A-3F5D-4C8B-9B2E-7A1D4E5F9C21}"   # AppId de installer/MusicManager.iss
+
+
+def clean_env_for_child():
+    """Entorno para el instalador o el programa relanzado, sin el tamaño de interfaz que puso este programa
+    (QT_SCALE_FACTOR con la marca MM_SCALE_SET): la versión nueva lo vuelve a calcular con sus ajustes."""
+    env = dict(os.environ)
+    if env.get("MM_SCALE_SET") == "1":
+        env.pop("QT_SCALE_FACTOR", None)
+    env.pop("MM_SCALE_SET", None)
+    return env
+
+
+def anonymize(text):
+    """Quita del texto la carpeta personal y el nombre de usuario de Windows (para el informe de problemas).
+    Da igual mayúsculas o minúsculas y si las rutas van con \\ o con /."""
+    if not text:
+        return text
+    homes = {os.path.expanduser("~"), os.environ.get("USERPROFILE", ""), os.environ.get("HOME", "")}
+    for home in sorted((h for h in homes if h and len(h) > 3), key=len, reverse=True):
+        parts = [re.escape(x) for x in re.split(r"[\\/]+", home.rstrip("\\/")) if x != ""]
+        rx = (r"[\\/]+" if home[:1] in "\\/" else "") + r"[\\/]+".join(parts) + r"(?![0-9A-Za-zÀ-ÿ._-])"
+        text = re.sub(rx, "~", text, flags=re.I)
+    users = {os.environ.get("USERNAME", ""), os.environ.get("USER", ""), os.path.basename(os.path.expanduser("~"))}
+    for u in sorted((u for u in users if u and len(u) >= 3), key=len, reverse=True):
+        text = re.sub(r"(?<![0-9A-Za-zÀ-ÿ])" + re.escape(u) + r"(?![0-9A-Za-zÀ-ÿ])", "<usuario>", text, flags=re.I)
+    return text
+
+
 class AppMixin:
 
     def auto_check_updates(self):
         self.report_update_result()
+        self.report_setup_result()
         self.show_whats_new()
+        self.start_update_timer()
         if int(self.cfg.value("auto_update", 1) or 0):
+            self._upd_startup = True   # la primera búsqueda al abrir sí puede mostrar el cuadro de «versión nueva»
             self.check_updates(manual=False)
+
+    def start_update_timer(self):
+        """Búsqueda periódica de actualizaciones mientras el programa está abierto (respeta la opción de Ayuda)."""
+        if getattr(self, "upd_timer", None) is not None:
+            return
+        self.upd_timer = QTimer(self)
+        self.upd_timer.setInterval(UPD_EVERY_MS)
+        self.upd_timer.timeout.connect(self.periodic_update_check)
+        self.upd_timer.start()
+        self.upd_retry = QTimer(self)
+        self.upd_retry.setSingleShot(True)
+        self.upd_retry.setInterval(UPD_RETRY_MS)
+        self.upd_retry.timeout.connect(self.periodic_update_check)
+        self._upd_fails = 0
+
+    def periodic_update_check(self):
+        if not int(self.cfg.value("auto_update", 1) or 0) or getattr(self, "_upd_installing", False):
+            return
+        self.check_updates(manual=False)
+
+    def make_update_button(self):
+        """Aviso discreto (arriba, junto a «Apoyar»): «⬆ Actualización 2.xx disponible». Oculto hasta que haya una."""
+        b = QPushButton("")
+        b.setObjectName("accent")
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setToolTip("Hay una versión nueva de Music Manager. Pulsa para ver qué trae y actualizar.")   # se traduce solo
+        b.clicked.connect(self.on_update_button)
+        b.hide()
+        return b
+
+    def show_update_notice(self, tag):
+        b = getattr(self, "upd_btn", None)
+        if b is None:
+            return
+        b.setText(f"⬆ Actualizar a {tag}")   # corto para que quepa entero arriba (se traduce solo)
+        b.setMinimumWidth(b.sizeHint().width())   # que la barra de arriba no lo recorte en ventanas estrechas
+        b.show()
+
+    def on_update_button(self):
+        setup = getattr(self, "_upd_setup_ready", "")
+        if setup and os.path.isfile(setup):   # ya estaba descargado y se pospuso (cambios sin guardar, tareas…)
+            self.run_setup(setup)
+            return
+        info = getattr(self, "_upd_info", None)
+        if info:
+            self.show_update_dialog(info)
+        else:
+            self.check_updates(manual=True)
 
     def update_lang_btn(self):
         code = i18n.CUR
@@ -196,11 +279,11 @@ class AppMixin:
                          "texto. Deja un recuadro vacío para quitar ese atajo.")
         hk_hint.setWordWrap(True)
         hk_hint.setObjectName("hint")
-        hk_glob = chk("Funcionan también fuera del programa (escribiendo un documento, jugando…)", "hk_global", 1)
-        hk_warn = QLabel("Mientras haya una canción puesta, esas teclas quedan reservadas para la música en todo Windows: "
-                         "por ejemplo, AvPág y RePág dejan de bajar y subir la página en otros programas. Si eso te molesta, "
-                         "elige una combinación (como Ctrl+Alt+Derecha) o las teclas multimedia del teclado. Al detener la "
-                         "música o cerrar el programa, las teclas vuelven a la normalidad.")
+        hk_glob = chk("Funcionan también dentro de los juegos a pantalla completa (como League of Legends)", "hk_global", 1)
+        hk_warn = QLabel("Fuera del programa, AvPág, RePág, Pausa y las demás teclas sin Ctrl/Alt/Mayús solo controlan la "
+                         "música cuando delante hay un juego a pantalla completa o League of Legends: en el navegador, Excel o "
+                         "Discord siguen funcionando como siempre. Las combinaciones (como Ctrl+Alt+Derecha) y las teclas "
+                         "multimedia funcionan en todo Windows.")
         hk_warn.setWordWrap(True)
         hk_warn.setObjectName("hint")
         apply_fns.append(lambda: self.music_keys.load())
@@ -379,39 +462,105 @@ class AppMixin:
 
     # ------------------------------------------------------- Actualizaciones
     def check_updates(self, manual=True):
+        if manual:
+            self.statusBar().showMessage("Buscando actualizaciones…", 60000)
         if getattr(self, "upd_worker", None) is not None and self.upd_worker.isRunning():
+            if manual:   # ya se estaba buscando sola: su resultado se mostrará como búsqueda pedida por la usuaria
+                self._upd_manual = True
             return
         self._upd_manual = manual
-        if manual:
-            self.statusBar().showMessage("Buscando actualizaciones…")
         self.upd_worker = UpdateCheckWorker()
         self.upd_worker.result.connect(self.on_update_info)
         self.upd_worker.start()
 
+    def _clear_checking_msg(self):
+        """Quita «Buscando actualizaciones…» de la barra de estado (sin borrar otros avisos)."""
+        try:
+            sb = self.statusBar()
+            if getattr(self, "_sb_msg", None) == T("Buscando actualizaciones…") or \
+                    sb.currentMessage().endswith(T("Buscando actualizaciones…")):
+                sb.clearMessage()
+        except Exception:
+            note_quiet()
+
+    def _save_check_result(self, result):
+        """Guarda cuándo se buscó por última vez y qué salió (sirve para «Reportar un problema»)."""
+        self.cfg.setValue("upd_last_check", time.strftime("%Y-%m-%d %H:%M"))
+        self.cfg.setValue("upd_last_result", result)
+
+    def _user_busy(self):
+        """True si la usuaria está en medio de algo: otro cuadro abierto o cambios sin guardar."""
+        try:
+            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+                return True
+            return bool(any(self.pending.values()) or self.edited or self.lyrics_edited)
+        except Exception:
+            return True
+
     def on_update_info(self, info):
         manual = getattr(self, "_upd_manual", True)
+        startup = getattr(self, "_upd_startup", False)
+        autostart = getattr(self, "_upd_autostart", False)
+        self._upd_manual = self._upd_startup = self._upd_autostart = False
+        self._clear_checking_msg()
         if not info.get("ok"):
+            err = str(info.get("error", ""))
+            self._save_check_result("error: " + err[:200])
             if manual:
-                QMessageBox.warning(self, "Actualizaciones", f"No se pudo consultar GitHub.\n{info.get('error', '')}")
+                QMessageBox.warning(self, "Actualizaciones", f"No se pudo consultar GitHub.\n{err}")
+            else:   # búsqueda automática: sin molestar, se reintenta un poco más tarde
+                self._upd_fails = getattr(self, "_upd_fails", 0) + 1
+                if self._upd_fails <= UPD_RETRY_MAX and getattr(self, "upd_retry", None) is not None:
+                    self.upd_retry.start()
             return
+        self._upd_fails = 0
         if info.get("none") or ver_tuple(info.get("tag")) <= ver_tuple(APP_VERSION):
+            self._save_check_result(f"al día ({APP_VERSION})")
             if manual:
                 QMessageBox.information(self, "Actualizaciones", f"Ya tienes la última versión ({APP_VERSION}).")
-            self.statusBar().clearMessage()
             return
         tag = info["tag"].lstrip("vV")
+        self._save_check_result(f"nueva: {tag}")
+        if tag != getattr(self, "_upd_target", tag):   # salió otra más nueva que la ya descargada: se baja la nueva
+            self._upd_setup_ready = ""
+        self._upd_info = info
+        self.show_update_notice(tag)
+        if autostart and self.can_auto_update(info):   # «Reintentar» tras una actualización que no terminó
+            self.download_update(info)
+            return
+        if not manual:
+            # automática: el aviso discreto de arriba basta. Solo al abrir el programa (y si no está ocupada ni
+            # dijo «Más tarde» a esta versión) se abre además el cuadro.
+            if not startup or tag in getattr(self, "_upd_later", set()) or self._user_busy():
+                return
+        self.show_update_dialog(info)
+
+    def can_auto_update(self, info):
+        """Se puede actualizar sola: programa compilado en Windows y hay instalador (copia instalada) o zip."""
+        if not (getattr(sys, "frozen", False) and sys.platform == "win32"):
+            return False
+        return bool((self.installed_copy() and info.get("setup_url")) or info.get("url"))
+
+    def show_update_dialog(self, info):
+        tag = str(info.get("tag", "")).lstrip("vV")
         notes = (info.get("notes") or "").strip()
         box = QMessageBox(self)
         box.setWindowTitle("Hay una versión nueva")
         box.setText(f"Versión {tag} disponible (tienes la {APP_VERSION}).")
+        if len(notes) > 700:   # las novedades largas se cortan en un final de línea, no a media palabra
+            notes = notes[:700].rsplit("\n", 1)[0].rstrip() + "\n…"
         if notes:
-            box.setInformativeText(notes[:600])
-        can_auto = bool(info.get("url")) and getattr(sys, "frozen", False) and sys.platform == "win32"
+            box.setInformativeText(notes)
+        can_auto = self.can_auto_update(info)
         b_up = box.addButton("⬇ Actualizar ahora" if can_auto else "Abrir la página de descarga", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Más tarde", QMessageBox.ButtonRole.RejectRole)
         i18n.retranslate(box)
         box.exec()
         if box.clickedButton() is not b_up:
+            # «Más tarde»: en esta sesión no se vuelve a abrir el cuadro para esta versión (el aviso de arriba queda)
+            if not hasattr(self, "_upd_later"):
+                self._upd_later = set()
+            self._upd_later.add(tag)
             return
         if can_auto:
             self.download_update(info)
@@ -423,8 +572,41 @@ class AppMixin:
         """True si el programa se instaló con el instalador (hay desinstalador junto al .exe)."""
         return getattr(sys, "frozen", False) and os.path.exists(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
 
+    @staticmethod
+    def install_scope():
+        """Cómo se instaló esta copia: "/ALLUSERS" (para todos, en Archivos de programa) o "/CURRENTUSER" (solo
+        para esta usuaria). El instalador nuevo debe usar el mismo modo; si no, crea una segunda copia aparte."""
+        here = os.path.normcase(os.path.abspath(os.path.dirname(sys.executable))).rstrip("\\/")
+        try:   # lo que anotó el instalador en el registro (lo más fiable)
+            import winreg
+            sub = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + INNO_APP_ID + "_is1"
+            for hive, flags, scope in ((winreg.HKEY_CURRENT_USER, 0, "/CURRENTUSER"),
+                                       (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY, "/ALLUSERS"),
+                                       (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY, "/ALLUSERS")):
+                try:
+                    with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ | flags) as k:
+                        loc = str(winreg.QueryValueEx(k, "InstallLocation")[0] or "")
+                except OSError:
+                    continue
+                if loc and os.path.normcase(os.path.abspath(loc)).rstrip("\\/") == here:
+                    return scope
+        except Exception:
+            note_quiet()
+        for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):   # si no: por la carpeta
+            base = os.environ.get(var)
+            if base and (here + os.sep).startswith(os.path.normcase(os.path.abspath(base)).rstrip("\\/") + os.sep):
+                return "/ALLUSERS"
+        return "/CURRENTUSER"
+
     def download_update(self, info):
         import tempfile
+        dl = getattr(self, "upd_dl", None)
+        try:
+            if dl is not None and dl.isRunning():   # ya se está descargando: no empezar otra encima del mismo archivo
+                return
+        except RuntimeError:
+            pass
+        self._upd_target = str(info.get("tag", "")).lstrip("vV")
         if self.installed_copy() and info.get("setup_url"):
             # instalado con el instalador: se actualiza con el instalador nuevo, así Windows ve la versión correcta
             info = dict(info, url=info["setup_url"], digest=info.get("setup_digest", ""))
@@ -446,31 +628,177 @@ class AppMixin:
             dlg.setLabelText(f"Descargando la actualización… {got / 1048576:.1f}" + (f" / {total / 1048576:.1f} MB" if total else " MB"))
         w.progress.connect(prog)
         w.failed.connect(lambda m: (dlg.close(), QMessageBox.warning(self, "Actualizaciones", f"No se pudo descargar: {m}")))
+        # cancelar no es un error: se cierra la barra y se avisa abajo (el archivo a medias ya se borró)
+        w.canceled.connect(lambda: (dlg.close(), self.statusBar().showMessage("Descarga de la actualización cancelada.", 8000)))
         w.done.connect(lambda p: (dlg.close(), self.run_setup(p) if p.lower().endswith(".exe") else self.apply_update(p)))
         dlg.canceled.connect(w.requestInterruption)
         w.start()
         dlg.show()
 
-    def run_setup(self, setup_path):
-        """Abre el instalador nuevo en modo silencioso (solo muestra una barra de progreso), que cierra el programa,
-        lo actualiza y lo vuelve a abrir."""
-        import subprocess
+    def _busy_jobs(self):
+        """Nombres de las tareas en segundo plano que siguen trabajando (guardar, mover, convertir…). Las que solo
+        leen (miniaturas, tonalidad, la propia actualización) no cuentan."""
+        # (nombres reales de los atributos: _key_workers y _viz_workers son conjuntos de hilos que solo leen audio)
+        harmless = {"thumbs", "upd_worker", "upd_dl", "_key_workers", "_viz_workers", "lyr_worker", "cov_worker"}
+        out = []
+        for name, v in list(vars(self).items()):
+            if name in harmless:
+                continue
+            for x in (v if isinstance(v, (list, tuple, set)) else (v,)):
+                try:
+                    if isinstance(x, QThread) and x.isRunning():
+                        out.append(name)
+                        break
+                except RuntimeError:   # objeto de Qt ya borrado
+                    pass
+        return out
+
+    def ready_for_update(self):
+        """Antes de cerrar para actualizar: guarda o descarta (preguntando) los cambios sin guardar y comprueba que
+        no haya tareas a medias. Devuelve False si hay que dejar la actualización para luego."""
         try:
-            subprocess.Popen([setup_path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-                              "/CURRENTUSER", "/LANG=" + {"en": "en", "ru": "ru"}.get(i18n.CUR, "es")],
-                             creationflags=0x00000208, close_fds=True)
+            self.apply_form()
+        except Exception:
+            note_quiet()
+        if any(self.pending.values()):
+            mb = QMessageBox(self)
+            mb.setIcon(QMessageBox.Icon.Question)
+            mb.setWindowTitle("Cambios sin guardar")
+            mb.setText("Hay cambios sin guardar. Para actualizar hay que cerrar el programa: ¿qué hago con ellos?")
+            b_save = mb.addButton("Guardar y actualizar", QMessageBox.ButtonRole.AcceptRole)
+            b_drop = mb.addButton("Descartarlos y actualizar", QMessageBox.ButtonRole.DestructiveRole)
+            mb.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+            mb.setDefaultButton(b_save)
+            i18n.retranslate(mb)
+            mb.exec()
+            if mb.clickedButton() is b_save:
+                self.save_all()
+                if any(self.pending.values()):
+                    QMessageBox.warning(self, "Actualizaciones", "Algunos cambios no se pudieron guardar. La actualización "
+                                        "se dejó para después, para que no se pierdan.")
+                    return False
+            elif mb.clickedButton() is b_drop:
+                self.pending.clear()
+                self.edited.clear()
+                self.lyrics_edited = False
+            else:
+                return False
+        busy = self._busy_jobs()
+        if busy:
+            QMessageBox.information(self, "Actualizaciones", "Hay una tarea trabajando todavía (guardar, mover, convertir…). "
+                                    "Cuando termine, pulsa el aviso «⬆ Actualización disponible» de arriba para instalarla.")
+            return False
+        return True
+
+    def quit_for_update(self):
+        """Cierra del todo para que el instalador pueda reemplazar los archivos: el cierre normal (guarda tamaño de
+        ventana, para la música, el índice…) y enseguida termina el proceso, sin esperar a nada más."""
+        self._upd_installing = True
+        try:
+            self.cfg.sync()
+            self.close()
+        except Exception:
+            note_quiet()
+        try:
+            self.cfg.sync()
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(0)
+
+    @staticmethod
+    def setup_log_path():
+        import tempfile
+        return os.path.join(tempfile.gettempdir(), "mm_setup.log")
+
+    def run_setup(self, setup_path):
+        """Abre el instalador nuevo en modo silencioso (solo muestra una barra de progreso), que actualiza el programa
+        y lo vuelve a abrir. Antes: guardar o descartar cambios (preguntando). Deja un registro en %TEMP%\\mm_setup.log
+        y al abrir de nuevo se comprueba si la versión cambió de verdad (report_setup_result)."""
+        import subprocess
+        self._upd_setup_ready = setup_path
+        if not self.ready_for_update():
+            self.show_update_notice(getattr(self, "_upd_target", "") or "")
+            self.statusBar().showMessage("Actualización descargada: se instalará cuando pulses el aviso de arriba.", 15000)
+            return
+        log = self.setup_log_path()
+        try:
+            os.remove(log)
+        except OSError:
+            pass
+        args = [setup_path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", self.install_scope(),
+                "/LANG=" + {"en": "en", "ru": "ru"}.get(i18n.CUR, "es")]
+        cmd = subprocess.list2cmdline(args) + f' /LOG="{log}"'
+        # se anota qué versión se esperaba: si al volver a abrir sigue la vieja, se avisa (no falla en silencio)
+        self.cfg.setValue("upd_expected", getattr(self, "_upd_target", "") or "?")
+        self.cfg.setValue("upd_expected_from", APP_VERSION)
+        self.cfg.setValue("upd_expected_time", int(time.time()))
+        self.cfg.sync()
+        try:
+            subprocess.Popen(cmd, creationflags=0x00000208, close_fds=True, env=clean_env_for_child())
         except Exception as e:
+            self.cfg.remove("upd_expected")
             QMessageBox.warning(self, "Actualizaciones", f"No se pudo abrir el instalador:\n{e}")
             return
-        self.cfg.sync()
-        self.close()
-        QApplication.quit()
-        QTimer.singleShot(1500, lambda: os._exit(0))
+        self.quit_for_update()
+
+    @staticmethod
+    def _log_tail(path, lines=40):
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                return "\n".join(fh.read().splitlines()[-lines:])
+        except OSError:
+            return ""
+
+    def report_setup_result(self):
+        """Al abrir: si se lanzó el instalador para pasar a otra versión y seguimos en la vieja, lo dice (con la opción
+        de reintentar o de bajar el instalador a mano) y guarda el final del registro para «Reportar un problema»."""
+        exp = str(self.cfg.value("upd_expected", "") or "")
+        if not exp:
+            return
+        if exp == "?" or ver_tuple(APP_VERSION) >= ver_tuple(exp):
+            for k in ("upd_expected", "upd_expected_from", "upd_expected_time"):
+                self.cfg.remove(k)
+            self.cfg.remove("upd_fail_log")
+            self.statusBar().showMessage(f"✔ Music Manager se actualizó correctamente (versión {APP_VERSION}).", 15000)
+            return
+        try:
+            started = int(self.cfg.value("upd_expected_time", 0) or 0)
+        except (TypeError, ValueError):
+            started = 0
+        if 0 < time.time() - started < 120:   # el instalador puede seguir trabajando: se comprueba la próxima vez
+            return
+        for k in ("upd_expected", "upd_expected_from", "upd_expected_time"):
+            self.cfg.remove(k)
+        tail = self._log_tail(self.setup_log_path())
+        self.cfg.setValue("upd_fail_log", anonymize(tail)[-3000:])
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Actualización")
+        box.setText(T(f"La actualización a la versión {exp} no se completó (sigues con la {APP_VERSION})."))
+        box.setInformativeText("Puede que Windows o el antivirus bloquearan algún archivo. Puedes reintentarlo ahora o "
+                               "bajar el instalador de la página de descargas y abrirlo tú.")
+        if tail:
+            box.setDetailedText(anonymize("\n".join(tail.splitlines()[-15:])))
+        b_retry = box.addButton("Reintentar", QMessageBox.ButtonRole.AcceptRole)
+        b_page = box.addButton("Abrir la página de descargas", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Cerrar", QMessageBox.ButtonRole.RejectRole)
+        i18n.retranslate(box)
+        box.exec()
+        if box.clickedButton() is b_retry:
+            self._upd_autostart = True
+            self.check_updates(manual=True)
+        elif box.clickedButton() is b_page:
+            QDesktopServices.openUrl(QUrl(f"https://github.com/{REPO}/releases/latest"))
 
     def apply_update(self, zip_path):
         """Descomprime la versión nueva (con el programa aún abierto), lo cierra del todo, copia los archivos
         encima y lo vuelve a abrir. Deja un registro en %TEMP%\\mm_update.log para saber qué pasó."""
         import tempfile, subprocess, zipfile
+        if not self.ready_for_update():
+            self.statusBar().showMessage("Actualización pospuesta: vuelve a pulsar «Actualizar ahora» cuando quieras.", 15000)
+            return
         exe = sys.executable
         app_dir = os.path.dirname(exe)
         tmp = tempfile.gettempdir()
@@ -532,7 +860,7 @@ class AppMixin:
             ])
             with open(bat, "w", encoding="mbcs", errors="replace") as fh:
                 fh.write(script)
-            subprocess.Popen(["cmd.exe", "/c", bat], creationflags=0x08000200, close_fds=True,
+            subprocess.Popen(["cmd.exe", "/c", bat], creationflags=0x08000200, close_fds=True, env=clean_env_for_child(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             QApplication.restoreOverrideCursor()
@@ -541,10 +869,7 @@ class AppMixin:
         QApplication.restoreOverrideCursor()
         QMessageBox.information(self, "Actualizando", "Music Manager se cerrará, se actualizará solo y volverá a abrirse en unos segundos.\n"
                                 "Si no se abre, ábrelo tú: se habrá actualizado igual.")
-        self.cfg.sync()
-        self.close()
-        QApplication.quit()
-        QTimer.singleShot(1500, lambda: os._exit(0))   # asegura que el proceso termine del todo y se liberen los archivos
+        self.quit_for_update()   # termina del todo enseguida, así se liberan los archivos
 
     def report_update_result(self):
         """Al abrir: si hubo una actualización pendiente de informar, dice cómo terminó."""
@@ -567,6 +892,8 @@ class AppMixin:
 
     def toggle_auto_update(self, on):
         self.cfg.setValue("auto_update", 1 if on else 0)
+        if on and getattr(self, "upd_timer", None) is not None:
+            self.check_updates(manual=False)
 
     def show_whats_new(self, force=False):
         """Pantallita con lo que cambió, la primera vez que se abre una versión nueva."""
@@ -747,11 +1074,20 @@ class AppMixin:
                     tail += f"\n--- {os.path.basename(pth)} ---\n{txt}"
             except OSError:
                 pass
-        home = os.path.expanduser("~")
-        tail = tail.replace(home, "~")   # sin el nombre de usuario de Windows
+        upd = ""
+        last_chk = str(self.cfg.value("upd_last_check", "") or "")
+        if last_chk:
+            upd += f"\n{T('Última búsqueda de actualizaciones')}: {last_chk} → {self.cfg.value('upd_last_result', '')}"
+            upd += " (" + (T("búsqueda automática activada") if int(self.cfg.value("auto_update", 1) or 0)
+                           else T("búsqueda automática desactivada")) + ")"
+        fail_log = str(self.cfg.value("upd_fail_log", "") or "")
+        if fail_log:
+            upd += f"\n--- {T('registro de la última actualización que no terminó')} (mm_setup.log) ---\n{fail_log[-1500:]}"
+        # sin la carpeta personal ni el nombre de usuario de Windows
+        tail = anonymize(tail) or "\n(" + T("sin errores anotados") + ")"
         body = (T("¿Qué estabas haciendo y qué pasó? (escríbelo aquí)") + "\n\n\n"
                 f"Music Manager {APP_VERSION} · {platform.system()} {platform.release()} ({platform.version()})\n"
-                + (tail or "\n(" + T("sin errores anotados") + ")"))
+                + tail + anonymize(upd))
         d = QDialog(self)
         d.setWindowTitle(T("Reportar un problema"))
         d.resize(640, 520)

@@ -165,6 +165,14 @@ def restore(path, blob, save):
     save(f)
 
 
+def _tr(text):
+    try:
+        from i18n import tr
+        return tr(text)
+    except Exception:
+        return text
+
+
 # ------------------------------------------------------------------ grupos (un «Guardar» = un grupo)
 class Group:
     def __init__(self, label):
@@ -173,33 +181,42 @@ class Group:
         self.dir = os.path.join(base_dir(), str(self.id))
         os.makedirs(self.dir, exist_ok=True)
         self.items = {}      # ruta -> archivo con la copia
-        self.failed = 0      # canciones cuya copia no se pudo hacer (formato raro)
+        self.failed = 0      # canciones cuya copia no se pudo hacer (formato raro, archivo ocupado…)
+        self.failed_paths = []   # cuáles (para poder avisar: esas NO se podrán deshacer)
         self._n = itertools.count()
         self._lk = threading.Lock()
 
     def add(self, path):
-        """Copia las etiquetas de esta canción antes de guardarla (una sola vez por grupo)."""
+        """Copia las etiquetas de esta canción antes de guardarla (una sola vez por grupo).
+        Devuelve True si hay copia (se podrá deshacer) y False si no se pudo hacer."""
         with self._lk:
             if path in self.items:
-                return
+                return True
         try:
             blob = snapshot(path)
         except Exception:
             blob = None
-        if blob is None:
-            with self._lk:
-                self.failed += 1
-            return
-        fn = os.path.join(self.dir, f"{next(self._n)}.bin")
-        try:
-            with open(fn, "wb") as fh:
-                fh.write(blob)
-        except OSError:
-            with self._lk:
-                self.failed += 1
-            return
+        fn = None
+        if blob is not None:
+            fn = os.path.join(self.dir, f"{next(self._n)}.bin")
+            try:
+                with open(fn, "wb") as fh:
+                    fh.write(blob)
+            except OSError:
+                fn = None
         with self._lk:
+            if fn is None:
+                if path not in self.failed_paths:
+                    self.failed += 1
+                    self.failed_paths.append(path)
+                return False
             self.items[path] = fn
+            return True
+
+    def failed_names(self, limit=20):
+        """Nombres de las canciones sin copia (no se podrán deshacer), para mostrarlos en un aviso."""
+        with self._lk:
+            return [os.path.basename(p) for p in self.failed_paths[:limit]]
 
     def drop(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -215,8 +232,10 @@ def begin(label):
 
 
 def discard_if_empty(g):
+    """Quita el grupo si no tiene nada que deshacer. Si alguna copia falló se deja (aunque esté vacío): así Ctrl+Z
+    avisa de que ese guardado no se puede deshacer, en vez de deshacer sin decir nada el guardado ANTERIOR."""
     with _lock:
-        if not g.items and g in _groups:
+        if not g.items and not g.failed and g in _groups:
             _groups.remove(g)
             g.drop()
 
@@ -243,6 +262,9 @@ def undo_one(item, save):
 def undo_group(g, save):
     """Restaura todas las canciones del grupo. Devuelve (restauradas, [errores])."""
     ok, errors = 0, []
+    for p in list(g.failed_paths):
+        errors.append(f"{os.path.basename(p)}: " + _tr("no se pudo copiar cómo estaba antes de guardar; "
+                                                       "no se puede deshacer"))
     for item in list(g.items.items()):
         try:
             undo_one(item, save)

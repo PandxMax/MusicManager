@@ -8,23 +8,37 @@ Cada carpeta de artista del origen se «sobrepone» a la del mismo artista en el
 (las subcarpetas de álbum también se juntan) y la carpeta del origen desaparece si queda vacía. Los artistas que
 no existen en el destino se pueden mandar a un género a mano o dejar donde están. Antes se ve todo en una tabla;
 luego se puede deshacer con Ctrl+Z."""
-import os, re, shutil, unicodedata
+import os, re, unicodedata
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QLineEdit,
                              QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox, QApplication,
                              QAbstractItemView)
 from i18n import tr as T
+from folders_by import safe_move, path_key
 
 AUDIO = {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".wav", ".wma", ".aac", ".aiff", ".aif", ".ape", ".wv"}
 KEEP = "__keep__"
 
 
+def _fold(name):
+    """Minúsculas y sin tildes de las letras latinas («Café» → «cafe»), pero conservando cualquier otra letra
+    («Кино», «宇多田ヒカル», «방탄소년단» quedan como están; antes se borraban y todos esos artistas se juntaban)."""
+    out = []
+    for c in unicodedata.normalize("NFKD", name or ""):
+        if unicodedata.combining(c) and out and "a" <= out[-1].lower() <= "z":
+            continue   # tilde/diéresis sobre una letra latina: fuera
+        out.append(c)
+    return unicodedata.normalize("NFC", "".join(out)).casefold()
+
+
 def norm(name):
-    """«Café Tacvba» = «cafe tacvba» = «Cafe-Tacvba»; «The Beatles» = «Beatles»; «Simon & Garfunkel» = «Simon y Garfunkel»."""
-    s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
-    s = re.sub(r"^(the|los|las|la|el)\s+", "", s.strip())
-    s = re.sub(r"\s*(&|\by\b|\band\b)\s*", " ", s)
-    return re.sub(r"[^a-z0-9]+", "", s)
+    """«Café Tacvba» = «cafe tacvba» = «Cafe-Tacvba»; «The Beatles» = «Beatles»; «Simon & Garfunkel» = «Simon y Garfunkel».
+    Funciona con cualquier alfabeto («Кино», «宇多田ヒカル»…) y no estropea nombres como «Y&T» o «AC/DC»."""
+    s = _fold(name).strip()
+    s = re.sub(r"^(the|los|las|la|el)\s+", "", s)
+    s = re.sub(r"\s*&\s*|\s+(?:y|and)\s+", " ", s)   # «&», « y », « and » entre palabras (no la «Y» de «Y&T»)
+    s = re.sub(r"[\W_]+", "", s)   # solo letras y números, de cualquier idioma
+    return s or (name or "").casefold().strip()   # «!!!»: si no queda nada, el nombre tal cual
 
 
 def count_audio(folder):
@@ -53,54 +67,67 @@ def index_library(root, max_depth=7):
     return by_name, genres
 
 
-def plan_merge(src_dir, dst_dir, keep_both=False):
-    """Lista de (origen, destino) archivo por archivo, y los que ya existen en el destino."""
+def _claim(dst, taken):
+    """Reserva un destino libre: ni en el disco ni ya elegido por otro archivo del mismo plan («Canción (2).mp3»…)."""
+    root, ext = os.path.splitext(dst)
+    cand, n = dst, 2
+    while os.path.lexists(cand) or path_key(cand) in taken:
+        cand = f"{root} ({n}){ext}"
+        n += 1
+    taken.add(path_key(cand))
+    return cand
+
+
+def _plan_one(src, dst, keep_both, taken, moves, dup):
+    """Si ya hay un archivo con ese nombre EN EL DISCO es la misma canción que ya está en la biblioteca: se deja
+    (o se guardan las dos con «(2)» si se eligió). Si solo choca con otro archivo de este mismo plan (por ejemplo
+    «Beatles/01.mp3» y «The Beatles/01.mp3»), no es un duplicado: siempre se le da otro nombre."""
+    if os.path.lexists(dst) and not keep_both:
+        dup.append(src)
+        return None
+    final = _claim(dst, taken)
+    moves.append((src, final))
+    return final
+
+
+def plan_merge(src_dir, dst_dir, keep_both=False, taken=None):
+    """Lista de (origen, destino) archivo por archivo, y los que ya existen en el destino.
+    taken: destinos ya reservados por otras filas (todas las filas comparten el mismo conjunto, así dos carpetas
+    que van al mismo sitio nunca eligen el mismo nombre y no se pisan)."""
+    taken = set() if taken is None else taken
     moves, dup = [], []
     for d, dirs, files in os.walk(src_dir):
         dirs[:] = [x for x in dirs if not x.startswith(".")]
         rel = os.path.relpath(d, src_dir)
         tgt_dir = dst_dir if rel == "." else os.path.join(dst_dir, rel)
-        existing = {}
-        try:
-            existing = {e.name.lower(): e.name for e in os.scandir(tgt_dir)}
-        except OSError:
-            pass
-        for f in files:
-            src = os.path.join(d, f)
-            if f.lower() in existing:
-                if not keep_both:
-                    dup.append(src)
-                    continue
-                root, ext = os.path.splitext(f)
-                n = 2
-                while f"{root} ({n}){ext}".lower() in existing:
-                    n += 1
-                f = f"{root} ({n}){ext}"
-                existing[f.lower()] = f
-            moves.append((src, os.path.join(tgt_dir, f)))
+        finals = {}   # canción → dónde irá (su .lrc la sigue con el mismo nombre, también si queda «(2)»)
+        lrcs = []
+        for f in sorted(files, key=str.lower):
+            if f.lower().endswith(".lrc"):
+                lrcs.append(f)
+                continue
+            finals[os.path.splitext(f)[0].casefold()] = \
+                _plan_one(os.path.join(d, f), os.path.join(tgt_dir, f), keep_both, taken, moves, dup)
+        for f in lrcs:
+            stem = os.path.splitext(f)[0].casefold()
+            if stem in finals:
+                if finals[stem]:   # su canción se mueve: va al lado con el mismo nombre
+                    _plan_one(os.path.join(d, f), os.path.splitext(finals[stem])[0] + ".lrc", True, taken, moves, [])
+                continue           # su canción se queda (ya estaba en la biblioteca): la letra también
+            _plan_one(os.path.join(d, f), os.path.join(tgt_dir, f), keep_both, taken, moves, dup)
     return moves, dup
 
 
-def plan_files(files, dst_dir, keep_both=False):
-    """Como plan_merge, para canciones sueltas que van directo a la carpeta del artista."""
+def plan_files(files, dst_dir, keep_both=False, taken=None):
+    """Como plan_merge, para canciones sueltas que van directo a la carpeta del artista. Su letra .lrc (si la hay)
+    va con ellas, con el mismo nombre."""
+    taken = set() if taken is None else taken
     moves, dup = [], []
-    try:
-        existing = {e.name.lower(): e.name for e in os.scandir(dst_dir)}
-    except OSError:
-        existing = {}
     for src in files:
-        f = os.path.basename(src)
-        if f.lower() in existing:
-            if not keep_both:
-                dup.append(src)
-                continue
-            root, ext = os.path.splitext(f)
-            n = 2
-            while f"{root} ({n}){ext}".lower() in existing:
-                n += 1
-            f = f"{root} ({n}){ext}"
-        existing[f.lower()] = f
-        moves.append((src, os.path.join(dst_dir, f)))
+        final = _plan_one(src, os.path.join(dst_dir, os.path.basename(src)), keep_both, taken, moves, dup)
+        lrc = os.path.splitext(src)[0] + ".lrc"
+        if final and os.path.isfile(lrc) and os.path.normcase(lrc) != os.path.normcase(src):
+            _plan_one(lrc, os.path.splitext(final)[0] + ".lrc", True, taken, moves, [])
     return moves, dup
 
 
@@ -221,7 +248,14 @@ class MergeFoldersDialog(QDialog):
                 if art:
                     key = norm(art)
                     loose.setdefault(key, [art, []])[1].append(f)
-            entries = [(a, os.path.basename(a), count_audio(a)) for a in artists]
+            counts = {}   # cada carpeta se cuenta una sola vez (antes se recorría de nuevo en cada fila)
+
+            def count(folder):
+                k = path_key(folder)
+                if k not in counts:
+                    counts[k] = count_audio(folder)
+                return counts[k]
+            entries = [(a, os.path.basename(a), count(a)) for a in artists]
             entries += [(("files", name, fl), name, len(fl)) for name, fl in loose.values()]
             entries.sort(key=lambda e: e[1].lower())
             for a, name, n in entries:
@@ -232,7 +266,7 @@ class MergeFoldersDialog(QDialog):
                     # carpeta de álbum «Amon Amarth - Jomsviking (2016)»: entra como subcarpeta de «Amon Amarth»
                     cands, sub = by_name.get(norm(name.split(" - ")[0]), []), name
                 # si el artista está en varios géneros, primero el que tiene más canciones
-                cands = sorted(cands, key=lambda c: -count_audio(c))
+                cands = sorted(cands, key=lambda c: -count(c))
                 r = self.tb.rowCount()
                 self.tb.insertRow(r)
                 self.tb.setItem(r, 0, QTableWidgetItem(name if isinstance(a, str) else "🎵 " + name))
@@ -282,11 +316,13 @@ class MergeFoldersDialog(QDialog):
     def run(self):
         keep_both = bool(self.dup.currentData())
         jobs, dups, used = [], [], []
+        taken = set()   # destinos ya elegidos por cualquier fila: dos filas al mismo sitio no se pisan
         for a, _n, cb in self.rows:
             kind, target = self.choice(cb)
             if kind == KEEP:
                 continue
-            mv, dp = plan_merge(a, target, keep_both) if isinstance(a, str) else plan_files(a[2], target, keep_both)
+            mv, dp = plan_merge(a, target, keep_both, taken) if isinstance(a, str) else \
+                plan_files(a[2], target, keep_both, taken)
             jobs += mv
             dups += dp
             used.append(a)
@@ -305,23 +341,23 @@ class MergeFoldersDialog(QDialog):
             pass
 
         def one(job):
+            # safe_move nunca sobrescribe: si justo ahora hay otro archivo con ese nombre usa «Nombre (2).mp3»
+            # y devuelve la ruta donde quedó de verdad
             src, dst = job
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.move(src, dst)
-            return dst
+            return safe_move(src, dst)
         out = m.run_batch(T(f"Uniendo {len(jobs)} archivos…"), jobs, one)
-        moved = [(dst, src) for (src, dst), _r, err in out if err is None]
+        moved = [(r or dst, src) for (src, dst), r, err in out if err is None]
         errors = [f"{os.path.basename(src)}: {err}" for (src, _d), _r, err in out if err is not None]
-        for src, _d in [j for j, _r, e in out if e is None]:
+        for now, src in moved:
             try:
-                m.retarget(src, _d)
+                m.retarget(src, now)
             except Exception:
                 pass
         for a in used:
             if isinstance(a, str):
                 remove_empty(a)
         try:
-            m.push_undo(T("unir carpetas"), moved)
+            m.push_undo(T("unir carpetas"), moved, ask_dirs=False)
             m.after_fs_change()
         except Exception:
             pass

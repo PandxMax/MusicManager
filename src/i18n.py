@@ -140,7 +140,43 @@ except Exception:   # pragma: no cover
 TABLE = {es: {"en": en, "ru": ru} for es, en, ru in _ROWS + _MORE}
 # claves que sirven de prefijo («No se pudo: » + detalle) y claves con %s (texto variable en medio)
 _PREFIXES = sorted((k for k in TABLE if k.endswith((": ", " ")) and len(k.strip()) > 3), key=len, reverse=True)
-_PATTERNS = [(re.compile("^" + re.escape(k).replace("%s", "(.+?)") + "$", re.S), k) for k in TABLE if "%s" in k]
+# Cada %s se convierte en un trozo de expresión regular según lo que lo rodea:
+#  · «%s» o “%s” (entre comillas): un nombre de la usuaria (canción, carpeta…): se copia tal cual, nunca se traduce.
+#  · %s seguido de un sustantivo («%s canciones», «%s aquí», «%s kHz»): es un número, así que solo acepta cifras.
+#    Antes «Las 100 mejores canciones» o «Te espero aquí» (títulos de canciones) encajaban y salían a medio traducir.
+#    No cuenta si después viene una preposición («%s a %s kbps» = «MP3 a 320 kbps», «API key de %s en…»).
+#  · el resto: cualquier texto.
+_NUM_RX = r"([-−+]?\d[\d.,\u00a0\u202f]*)"
+_NUM_AFTER = re.compile(r"^ (?!(?:a|al|en|de|del|y|e|o|u|con|por|para|dentro|sin)\b)[a-záéíóúñü¿]")
+_QUOTES = (("«", "»"), ("“", "”"), ('"', '"'), ("'", "'"))
+
+
+def _slot_kinds(k):
+    """Tipo de cada %s de la clave k: "q" (entre comillas), "n" (número) o "t" (texto)."""
+    parts = k.split("%s")
+    kinds = []
+    for i in range(len(parts) - 1):
+        before, after = parts[i], parts[i + 1]
+        if any(before.endswith(a) and after.startswith(b) for a, b in _QUOTES):
+            kinds.append("q")
+        elif _NUM_AFTER.match(after) and (not before or not before[-1].isalnum()):
+            kinds.append("n")
+        else:
+            kinds.append("t")
+    return kinds
+
+
+def _pattern(k):
+    parts = k.split("%s")
+    kinds = _slot_kinds(k)
+    rx = re.escape(parts[0])
+    for kind, lit in zip(kinds, parts[1:]):
+        rx += (_NUM_RX if kind == "n" else "(.+?)") + re.escape(lit)
+    return re.compile("^" + rx + "$", re.S)
+
+
+_PATTERNS = [(_pattern(k), k) for k in TABLE if "%s" in k]
+_KINDS = {k: _slot_kinds(k) for k in TABLE if "%s" in k}
 
 # botones estándar de los cuadros de mensaje (Qt no trae traducciones)
 STD_BUTTONS = {
@@ -168,8 +204,9 @@ def _lookup(s):
         m = rx.match(s)
         if m:
             out = TABLE[k][CUR]
-            for g in m.groups():
-                sub = _lookup(g) if g and g != s and any(c.isalpha() for c in g) else None
+            for g, kind in zip(m.groups(), _KINDS.get(k, ())):
+                # lo que va entre comillas es un nombre de la usuaria: no se traduce
+                sub = _lookup(g) if kind == "t" and g and g != s and any(c.isalpha() for c in g) else None
                 out = out.replace("%s", sub if sub is not None else g, 1)
             return out
     for k in _PREFIXES:
@@ -237,9 +274,18 @@ def _apply(obj, attr, get, set_, deco=False):
         _IN_APPLY = False
 
 
+def no_i18n(obj):
+    """True si el control lleva setProperty("no_i18n", True): muestra datos de la usuaria (títulos de canciones,
+    carpetas…) y nunca se traduce."""
+    try:
+        return bool(obj.property("no_i18n"))
+    except Exception:
+        return False
+
+
 def _apply_inner(obj, attr, get, set_, deco=False):
     cur = get()
-    if not cur:
+    if not cur or no_i18n(obj):
         return
     ok, lk = "_i18n_o_" + attr, "_i18n_l_" + attr
     orig, last = obj.property(ok), obj.property(lk)
@@ -293,7 +339,8 @@ def install_hooks():
         orig = getattr(cls, meth)
 
         def f(self, *args, **kw):
-            if not _IN_APPLY and args and isinstance(args[0], str) and args[0] and _has_letters(args[0]):
+            if (not _IN_APPLY and args and isinstance(args[0], str) and args[0] and _has_letters(args[0])
+                    and not no_i18n(self)):
                 text = args[0]
                 new = tr(text)
                 if attr:
@@ -364,6 +411,8 @@ def deco(obj):
 def retranslate(root):
     objs = [root] + root.findChildren(QObject)
     for o in objs:
+        if no_i18n(o):
+            continue
         if isinstance(o, QAction):
             _apply(o, "t", o.text, o.setText, True)
             _apply(o, "tip", o.toolTip, o.setToolTip)

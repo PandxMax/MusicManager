@@ -1,8 +1,8 @@
 """Vista «Detalles» de la lista de canciones (como Mp3tag o el Explorador): columnas con título, intérprete, álbum,
 bitrate, frecuencia, códec… que se pueden ordenar con un clic, cambiar de ancho y ocultar.
 Se dibuja sobre la misma lista de siempre, así la selección, el arrastre y todo lo demás siguen funcionando igual."""
-import os, re
-from PyQt6.QtCore import Qt, QSize, QRect, QObject, QEvent, QTimer
+import os, re, time
+from PyQt6.QtCore import Qt, QSize, QRect, QObject, QEvent, QTimer, QPoint
 from PyQt6.QtGui import QStandardItemModel, QStandardItem, QColor, QBrush
 from PyQt6.QtWidgets import (QHeaderView, QStyledItemDelegate, QStyle, QStyleOptionViewItem, QApplication, QMenu,
                              QAbstractItemView)
@@ -70,11 +70,22 @@ def sort_value(main, path, key, tech_info):
 _MTIME = {}
 
 
-def cell_text(main, path, key, tech_info):
+def cell_text(main, path, key, tech_info, missing=None):
+    """Texto de una celda. Con missing (un set) no se lee nada del disco al pintar: solo lo que ya está en memoria;
+    lo que falta se apunta en missing (se lee luego poco a poco) y la celda queda vacía mientras tanto."""
     if key == "file":
         return os.path.basename(path)
     if key in TAG_KEYS:
-        return main.val(path, key)
+        if missing is None:
+            return main.val(path, key)
+        ch = main.pending.get(path)
+        if ch and key in ch:
+            return ch[key]
+        t = main.tags_cache.get(path)
+        if t is None:
+            missing.add(path)
+            return ""
+        return t.get(key, "")
     if key == "mtime":
         import time
         now = time.monotonic()
@@ -86,7 +97,15 @@ def cell_text(main, path, key, tech_info):
                 e = ("", now)
             _MTIME[path] = e
         return e[0]
-    v = tech_info(path).get(key, "")
+    if missing is None:
+        info = tech_info(path)
+    else:
+        from core import tech_cached
+        info = tech_cached(path)
+        if info is None:
+            missing.add(path)
+            return ""
+    v = info.get(key, "")
     return "" if v in ("—", "-") else T(v)
 
 
@@ -150,12 +169,27 @@ class DetailsDelegate(QStyledItemDelegate):
             elif is_dir or not path:
                 continue
             else:
-                text = cell_text(self.ctl.main, path, key, self.ctl.tech_info)
+                text = cell_text(self.ctl.main, path, key, self.ctl.tech_info, self.ctl.missing)
             if not text:
                 continue
             al = (Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
             p.drawText(cell, al, fm.elidedText(text, Qt.TextElideMode.ElideRight, max(4, cell.width())))
         p.restore()
+
+
+class _Missing(set):
+    """Rutas pintadas sin datos en memoria; al apuntar una se programa su lectura."""
+    def __init__(self, ctl):
+        super().__init__()
+        self.ctl = ctl
+
+    def add(self, p):
+        if p in self or p in self.ctl.gone:
+            return
+        super().add(p)
+        t = getattr(self.ctl, "fill_timer", None)
+        if t is not None and not t.isActive():
+            t.start()
 
 
 class DetailsView(QObject):
@@ -183,6 +217,14 @@ class DetailsView(QObject):
         self.header.sectionMoved.connect(lambda *_: self.relayout())
         self.header.hide()
         self.delegate = DetailsDelegate(self)
+        # lo que aún no está en memoria se lee de a poco fuera del pintado (antes se leía del disco fila por fila
+        # al pintar y la ventana se trababa al abrir carpetas grandes en «Detalles»)
+        self.gone = set()
+        self.missing = _Missing(self)
+        self.fill_timer = QTimer(self)
+        self.fill_timer.setSingleShot(True)
+        self.fill_timer.setInterval(60)
+        self.fill_timer.timeout.connect(self.fill_some)
         cfg = main.cfg
         hidden = str(cfg.value("det_hidden", ",".join(HIDDEN_DEFAULT)) or "")
         hidden = {x for x in hidden.split(",") if x}
@@ -204,6 +246,39 @@ class DetailsView(QObject):
         lst.installEventFilter(self)
         lst.viewport().installEventFilter(self)   # el viewport cambia de tamaño DESPUÉS que la lista
         self.update_indicator()
+
+    def fill_some(self):
+        """Lee etiquetas y datos técnicos de unas pocas filas que se pintaron vacías y vuelve a pintar."""
+        if not self.enabled:
+            self.missing.clear()
+            return
+        main, lst = self.main, self.list
+        # solo las filas que se ven ahora (si bajaste rápido, las que ya pasaron no hace falta leerlas aquí: las lee
+        # el hilo de miniaturas); las que no dé tiempo se vuelven a apuntar al repintar
+        vp = lst.viewport().rect()
+        a, b = lst.indexAt(vp.topLeft()), lst.indexAt(QPoint(4, vp.bottom()))
+        r0 = a.row() if a.isValid() else 0
+        r1 = b.row() if b.isValid() else lst.count() - 1
+        vis = set()
+        for r in range(max(0, r0), min(lst.count(), r1 + 1, r0 + 200)):
+            it = lst.item(r)
+            if it is not None:
+                vis.add(it.data(PATH_ROLE))
+        todo = [p for p in self.missing if p in vis]
+        self.missing.clear()
+        t0 = time.monotonic()
+        for p in todo:
+            if time.monotonic() - t0 > 0.05:   # como mucho ~50 ms seguidos: la ventana no se traba
+                break
+            try:
+                if os.path.isfile(p):
+                    main.tags_of(p)
+                    self.tech_info(p)
+                else:
+                    self.gone.add(p)
+            except Exception:
+                self.gone.add(p)   # no se pudo leer: no se reintenta en cada repintado
+        lst.viewport().update()
 
     # ------------------------------------------------------------ activar / desactivar
     def set_enabled(self, on):

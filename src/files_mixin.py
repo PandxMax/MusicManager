@@ -36,6 +36,129 @@ from widgets import *  # noqa: F401,F403
 from hotkeys import *  # noqa: F401,F403
 
 
+# ------------------------------------------------------------------ mover sin sorpresas
+class PartialMove(Exception):
+    """Carpeta movida a otra unidad: la copia quedó completa en el destino, pero no se pudo borrar todo el original."""
+    def __init__(self, src, dst, err):
+        super().__init__(str(err))
+        self.src, self.dst, self.err = src, dst, err
+
+
+def same_path(a, b):
+    """¿Es el mismo archivo o carpeta? (en Windows «abba» y «ABBA» son lo mismo)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def other_exists(src, dst):
+    """¿Hay en «dst» algo que NO es «src»? Renombrar solo cambiando mayúsculas (abba → ABBA): en Windows exists()
+    dice que «ABBA» ya existe porque es la misma carpeta; eso no cuenta como «ya existe otro»."""
+    return os.path.lexists(dst) and not same_path(src, dst)
+
+
+def _cross_device(e):
+    import errno
+    return getattr(e, "errno", None) == errno.EXDEV or getattr(e, "winerror", None) == 17
+
+
+def safe_move(src, dst, pump=None, tries=20):
+    """Mueve «src» exactamente a «dst» (la ruta completa, nunca «dentro de» dst) sin sobrescribir nada.
+    Si el archivo está «en uso» un instante (miniatura, antivirus…) se reintenta unos 3 segundos, pero solo el paso que
+    falló: antes se repetía el shutil.move entero y, con una carpeta entre dos unidades (copiar + borrar), el segundo
+    intento metía la carpeta dentro de la copia («destino/Nombre/Nombre»).
+    Entre unidades distintas: se copia, y luego se borra el original (reintentando solo el borrado). Un archivo que no se
+    puede borrar del original se deja como estaba (se quita la copia). Una carpeta que quedó copiada pero no se pudo
+    borrar entera del original da PartialMove (para avisar exactamente de lo que pasó).
+    pump: función que se llama entre reintentos (por ejemplo QApplication.processEvents), o None en segundo plano."""
+    def retry(fn, *a):
+        for attempt in range(tries):
+            try:
+                return fn(*a)
+            except PermissionError:
+                if attempt == tries - 1:
+                    raise
+                if pump:
+                    pump()
+                time.sleep(0.15)
+
+    if other_exists(src, dst):
+        raise FileExistsError(T(f"Ya existe «{os.path.basename(dst)}» en el destino."))
+    try:
+        retry(os.rename, src, dst)
+        return dst
+    except OSError as e:
+        if not _cross_device(e) or same_path(src, dst):
+            raise
+    # otra unidad: copiar y después borrar el original
+    if os.path.isdir(src):
+        try:
+            shutil.copytree(src, dst, symlinks=True)
+        except BaseException:
+            shutil.rmtree(dst, ignore_errors=True)   # solo la copia a medias (el destino no existía): el original sigue entero
+            raise
+
+        def rm_rest(p):
+            if os.path.lexists(p):
+                shutil.rmtree(p)
+        try:
+            retry(rm_rest, src)
+        except Exception as e:
+            raise PartialMove(src, dst, e)
+    else:
+        try:
+            retry(shutil.copy2, src, dst)
+        except BaseException:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            raise
+        try:
+            retry(os.remove, src)
+        except Exception:
+            try:   # el original no se pudo quitar: se quita la copia y todo queda como estaba (sin duplicados)
+                os.remove(dst)
+            except OSError:
+                pass
+            raise
+    return dst
+
+
+def partial_move_text(e):
+    return T(f"«{os.path.basename(e.src)}» se copió entera a «{e.dst}», pero no se pudo borrar todo del original "
+             f"({e.err}). Revisa «{e.src}» y borra lo que sobre.")
+
+
+def has_recycle_bin(path):
+    """¿Windows manda a la papelera lo que se borra en esta unidad? En memorias USB, tarjetas SD y discos de red
+    NO hay papelera: lo que se «manda a la papelera» se borra para siempre, sin avisar."""
+    if sys.platform != "win32":
+        return True
+    p = os.path.abspath(path)
+    if p.startswith("\\\\?\\"):   # «\\?\C:\…» (rutas largas) / «\\?\UNC\servidor\…»
+        p = p[4:]
+        if p[:4].upper() == "UNC\\":
+            return False
+    if p.startswith("\\\\") or p.startswith("//"):   # \\servidor\carpeta (red)
+        return False
+    drive = os.path.splitdrive(p)[0]
+    if len(drive) != 2 or drive[1] != ":":
+        return False
+    root = drive + "\\"
+    try:
+        import ctypes
+        kind = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))
+    except Exception:
+        kind = 3
+    # Solo los discos FIJOS (C:, D: interno, disco USB grande) tienen papelera. No se mira si existe «$Recycle.Bin»:
+    # Windows la crea la primera vez que se borra algo en esa unidad, así que en un disco D: donde nunca se borró nada
+    # no existe todavía, pero el borrado SÍ va a la papelera.
+    # 0 desconocida, 1 sin raíz, 2 extraíble (USB / SD), 4 red, 5 CD/DVD, 6 disco en memoria (RAM): sin papelera.
+    return kind == 3
+
+
 class FilesMixin:
 
     def after_fs_change(self, _=None):
@@ -45,31 +168,95 @@ class FilesMixin:
         self.load_folder(self.current_dir, keep=False)
 
     def retarget(self, old, new):
-        """Cuando un archivo cambia de ruta, conserva sus cambios pendientes y cachés."""
-        for d in (self.pending, self.meta, self.tags_cache, self.suggestions):
-            if old in d:
-                d[new] = d.pop(old)
-        if old in self.chosen:
-            self.chosen.discard(old)
-            self.chosen.add(new)
+        """Cuando un archivo o una CARPETA cambia de ruta, conserva sus cambios pendientes y cachés (los de la carpeta:
+        los de todas las canciones que hay dentro), y también lo que Ctrl+Z / Ctrl+Y tienen guardado de sus etiquetas."""
+        if not old or not new or old == new:
+            return
+        if not os.path.isdir(new):
+            # un ARCHIVO: basta mirar su clave exacta (rápido). Revisar todas las claves en cada archivo hacía muy lento
+            # mover o deshacer 1500 canciones (1500 × miles de claves).
+            for name in ("pending", "meta", "tags_cache", "suggestions", "chats"):
+                d = getattr(self, name, None)
+                if isinstance(d, dict) and old in d:
+                    d[new] = d.pop(old)
+            ch = getattr(self, "chosen", None)
+            if ch is not None and old in ch:
+                ch.discard(old)
+                ch.add(new)
+            try:
+                import tagundo
+                with tagundo._lock:
+                    groups = list(tagundo._groups)
+                groups += [data for kind, _l, data in getattr(self, "redo_stack", []) if kind == "tags"]
+                for g in groups:
+                    items = getattr(g, "items", None)
+                    if isinstance(items, dict) and old in items:
+                        items[new] = items.pop(old)
+            except Exception:
+                note_quiet()
+            return
+        pre = os.path.normcase(old.rstrip("\\/")) + os.sep
 
-    def release_if(self, paths):
+        def moved(k):
+            """La ruta nueva de «k», o None si no estaba en lo que se movió."""
+            if not isinstance(k, str):
+                return None
+            nk = os.path.normcase(k)
+            if k == old or nk == pre[:-1]:
+                return new
+            if nk.startswith(pre):
+                return new.rstrip("\\/") + os.sep + k[len(pre):]
+            return None
+
+        def move_keys(d):
+            for k in [k for k in d if moved(k) is not None]:
+                d[moved(k)] = d.pop(k)
+
+        for name in ("pending", "meta", "tags_cache", "suggestions", "chats"):
+            d = getattr(self, name, None)
+            if isinstance(d, dict) and d:
+                move_keys(d)
+        ch = getattr(self, "chosen", None)
+        if ch:
+            for k in [k for k in ch if moved(k) is not None]:
+                ch.discard(k)
+                ch.add(moved(k))
+        # copias de etiquetas para deshacer / rehacer «Guardar» (A9): que sigan a la canción
+        try:
+            import tagundo
+            with tagundo._lock:
+                groups = list(tagundo._groups)
+            groups += [data for kind, _l, data in getattr(self, "redo_stack", []) if kind == "tags"]
+            for g in groups:
+                items = getattr(g, "items", None)
+                if isinstance(items, dict) and items:
+                    move_keys(items)
+        except Exception:
+            note_quiet()
+
+    def release_if(self, paths, keep=False):
         """Windows bloquea el archivo que se está reproduciendo: lo suelta antes de tocarlo. También deja de vigilar
         las carpetas que se van a borrar, mover o renombrar (vigilar una carpeta la deja «en uso» y Windows no
-        puede llevarla a la papelera: el programa se quedaba colgado)."""
+        puede llevarla a la papelera: el programa se quedaba colgado).
+        keep=True (guardar etiquetas, renombrar): solo la suelta un momento y devuelve cómo estaba, para que
+        resume_after_file la vuelva a poner en el mismo punto. Así guardar la canción que suena no la corta."""
         self.unwatch(paths)
+        if keep:
+            return self.pause_for_file(paths)
         if self.player is None or not self.playing_path:
-            return
+            return None
         pp = os.path.normcase(os.path.normpath(self.playing_path))
         for p in paths:
             q = os.path.normcase(os.path.normpath(p))
             if pp == q or pp.startswith(q + os.sep):
+                self._held_file = None
                 self.player.stop()
                 self.player.setSource(QUrl())
                 self.playing_path = None
-                self.now_lbl.setText("Reproducción detenida para modificar el archivo.")
+                self.now_lbl.setText(T("Reproducción detenida para modificar el archivo."))
                 self.mark_items()
-                return
+                return None
+        return None
 
     def fs_retry(self, fn, *args):
         """Windows deja un archivo «en uso» un instante si algo lo está leyendo (miniatura, tonalidad, antivirus…):
@@ -91,7 +278,7 @@ class FilesMixin:
         dlg = QProgressDialog(T(title), None, 0, len(items), self)
         dlg.setWindowTitle(T(title))
         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
-        dlg.setMinimumDuration(400)
+        dlg.setMinimumDuration(0)   # enseguida: así no se puede pulsar Ctrl+Z o Supr a mitad del trabajo
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         n = len(items)
@@ -117,11 +304,13 @@ class FilesMixin:
         dlg.deleteLater()
         return w.results
 
-    def push_undo(self, label, pairs):
-        """Guarda (dónde está ahora, dónde estaba) de lo último que se movió o renombró."""
+    def push_undo(self, label, pairs, ask_dirs=True):
+        """Guarda (dónde está ahora, dónde estaba) de lo último que se movió o renombró.
+        ask_dirs=False: al deshacer, si la carpeta original ya no existe se vuelve a crear sin preguntar (por ejemplo
+        «unir carpetas», que borra las carpetas que quedan vacías)."""
         pairs = [(a, b) for a, b in pairs if a != b]
         if pairs:
-            self.fs_undo.append((label, pairs, time.time()))
+            self.fs_undo.append((label, pairs, time.time(), 0, ask_dirs))   # (…, intentos, preguntar carpetas)
             del self.fs_undo[:-20]
             self.clear_redo()
 
@@ -163,36 +352,126 @@ class FilesMixin:
             return self.undo_tags()
         if kind == "del":
             return self.undo_delete()
-        label, pairs = self.fs_undo.pop()[:2]
+        entry = self.fs_undo.pop()
+        label, pairs = entry[:2]
+        tries = entry[3] if len(entry) > 3 else 0
+        ask_dirs = entry[4] if len(entry) > 4 else True
+        try:
+            self.thumbs.request(self.gen, [])   # que las miniaturas no estén leyendo estos archivos
+        except Exception:
+            note_quiet()
         self.release_if([a for a, _ in pairs])
-        ok, errors = 0, []
-        redo_pairs = []
-        for now, before in reversed(pairs):
-            try:
-                if not os.path.exists(now):
-                    errors.append(T(f"«{os.path.basename(now)}» ya no está donde quedó."))
-                    continue
-                if os.path.exists(before):
-                    errors.append(T(f"Ya hay otro «{os.path.basename(before)}» en el lugar original."))
-                    continue
-                os.makedirs(os.path.dirname(before), exist_ok=True)
-                self.fs_retry(shutil.move, now, before)
-                if os.path.isfile(before):
-                    self.retarget(now, before)
+        order = [(now, before) for now, before in reversed(pairs)]   # de lo último a lo primero
+        res = self._move_pairs(order, f"Deshaciendo {len(order)} elementos…", ask_dirs)
+        ok, errors, redo_pairs, back = 0, [], [], []
+        for (now, before), r, err in res:
+            name = os.path.basename(now)
+            if err is None and r == "ok":
+                self.retarget(now, before)
                 ok += 1
                 redo_pairs.append((before, now))   # para rehacer: volver a llevarlo de «before» a «now»
-            except Exception as e:
-                errors.append(f"{os.path.basename(now)}: {e}")
+            elif isinstance(err, PartialMove):
+                self.retarget(now, before)
+                errors.append(partial_move_text(err))
+            elif err is None and r == "missing":
+                errors.append(T(f"«{name}» ya no está donde quedó."))
+            elif err is None and r == "nodir":
+                errors.append(T(f"«{name}» se queda donde está: su carpeta original ya no existe."))
+            elif err is None and r == "clash":
+                errors.append(T(f"Ya hay otro «{os.path.basename(before)}» en el lugar original."))
+                back.append((now, before))
+            else:
+                errors.append(f"{name}: {err}")
+                back.append((now, before))
         if redo_pairs:
             self.redo_stack = getattr(self, "redo_stack", []) + [("fs", label, list(reversed(redo_pairs)))]
-        cd = self.current_dir
-        while cd and not os.path.isdir(cd):
-            cd = os.path.dirname(cd)
-        self.current_dir = cd
+        if back:
+            # lo que no se pudo deshacer (en uso, ya había otro…) vuelve a Ctrl+Z para intentarlo otra vez. Si un
+            # segundo intento no consigue nada, se quita, para no quedar atascado sin poder deshacer lo anterior.
+            if ok or not tries:
+                self.fs_undo.append((label, list(reversed(back)), entry[2] if len(entry) > 2 else time.time(),
+                                     tries + 1, ask_dirs))
+                errors.append("\n" + T("Lo que no se pudo deshacer sigue en Ctrl+Z: puedes intentarlo otra vez."))
+            else:
+                errors.append("\n" + T("Tampoco se pudo esta vez: se quita de Ctrl+Z para poder deshacer lo anterior."))
+        self._follow_dir([(now, before) for before, now in redo_pairs])
         self.after_fs_change()
         self.statusBar().showMessage(T(f"Deshecho: {label} ({ok} elemento(s) devueltos a su sitio)."))
         if errors:
             QMessageBox.warning(self, T("No se pudo deshacer todo"), "\n".join(errors[:20]))
+
+    def _follow_dir(self, pairs):
+        """Si estabas dentro de algo que se movió o renombró, sigues dentro (en su sitio nuevo)."""
+        cd = self.current_dir
+        if cd:
+            ncd = os.path.normcase(os.path.normpath(cd))
+            for a, b in pairs:
+                na = os.path.normcase(os.path.normpath(a))
+                if ncd == na or ncd.startswith(na.rstrip(os.sep) + os.sep):
+                    cd = os.path.normpath(b) + os.path.normpath(cd)[len(na):]
+                    ncd = os.path.normcase(os.path.normpath(cd))
+        while cd and not os.path.isdir(cd):
+            up = os.path.dirname(cd)
+            if up == cd:
+                break
+            cd = up
+        self.current_dir = cd
+
+    def _move_pairs(self, pairs, title, ask_dirs=True, dlg_title="Deshacer"):
+        """Mueve cada (desde, hasta) en orden, para deshacer / rehacer. Nunca sobrescribe. Devuelve
+        [((desde, hasta), resultado, error)] con resultado «ok», «missing» (ya no está), «clash» (ya hay otro) o
+        «nodir» (su carpeta ya no existe y se eligió no crearla). Con 12 o más, en segundo plano con barra de progreso."""
+        made = [os.path.normcase(os.path.normpath(d)) for _s, d in pairs]
+        missing, seen = [], set()
+        for _s, dst in pairs:   # carpetas de destino que ya no existen (y que no crea otro paso de esta lista)
+            d = os.path.dirname(dst)
+            nd = os.path.normcase(os.path.normpath(d)) if d else ""
+            if not d or nd in seen or os.path.isdir(d):
+                continue
+            if any(nd == m or nd.startswith(m.rstrip(os.sep) + os.sep) for m in made):
+                continue
+            seen.add(nd)
+            missing.append(d)
+        skip = set()
+        if missing and ask_dirs:
+            # antes se creaba una carpeta vacía con el nombre viejo (si la habías renombrado, el álbum quedaba partido)
+            names = "\n".join(missing[:8]) + ("\n…" if len(missing) > 8 else "")
+            q = QMessageBox.question(
+                self, T(dlg_title),
+                T("La carpeta original ya no existe (quizá la renombraste, la moviste o la borraste):") + "\n\n" + names
+                + "\n\n" + T("¿Crearla de nuevo y devolver ahí los archivos? Si eliges «No», esos archivos se quedan "
+                              "donde están ahora."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if q != QMessageBox.StandardButton.Yes:
+                skip = {os.path.normcase(os.path.normpath(d)) for d in missing}
+
+        def one(pair, pump=None):
+            src, dst = pair
+            if not os.path.lexists(src):
+                return "missing"
+            if other_exists(src, dst):   # (renombrar solo mayúsculas no cuenta como «ya existe»)
+                return "clash"
+            d = os.path.dirname(dst)
+            if d and not os.path.isdir(d):
+                if os.path.normcase(os.path.normpath(d)) in skip:
+                    return "nodir"
+                os.makedirs(d, exist_ok=True)
+            safe_move(src, dst, pump)
+            return "ok"
+
+        if len(pairs) >= 12:   # muchos: en segundo plano, con barra de progreso (la ventana no se congela)
+            return self.run_batch(title, pairs, one)
+        out = []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for pair in pairs:
+                try:
+                    out.append((pair, one(pair, QApplication.processEvents), None))
+                except Exception as e:
+                    out.append((pair, None, e))
+        finally:
+            QApplication.restoreOverrideCursor()
+        return out
 
     def undo_delete(self):
         """Saca de la Papelera de Windows lo último que se eliminó y lo deja donde estaba."""
@@ -202,7 +481,7 @@ class FilesMixin:
         QApplication.processEvents()
         self._watch_paused_until = time.monotonic() + 60
         try:
-            ok, errors = trashundo.restore(paths)
+            ok, errors = trashundo.restore(paths, _t)
         except Exception as e:
             ok, errors = 0, [str(e)]
         back_all = [p for p in paths if os.path.exists(p)]
@@ -290,29 +569,32 @@ class FilesMixin:
             self._redoing = False
 
     def _redo_moves(self, label, pairs):
+        try:
+            self.thumbs.request(self.gen, [])
+        except Exception:
+            note_quiet()
         self.release_if([a for a, _ in pairs])
+        res = self._move_pairs(list(pairs), f"Rehaciendo {len(pairs)} elementos…", dlg_title="Rehacer")
         ok, errors, undo = 0, [], []
-        for src, dst in pairs:
-            try:
-                if not os.path.exists(src):
-                    errors.append(T(f"«{os.path.basename(src)}» ya no está donde quedó."))
-                    continue
-                if os.path.exists(dst):
-                    errors.append(T(f"Ya hay otro «{os.path.basename(dst)}» en ese lugar."))
-                    continue
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                self.fs_retry(shutil.move, src, dst)
-                if os.path.isfile(dst):
-                    self.retarget(src, dst)
+        for (src, dst), r, err in res:
+            name = os.path.basename(src)
+            if err is None and r == "ok":
+                self.retarget(src, dst)
                 undo.append((dst, src))
                 ok += 1
-            except Exception as e:
-                errors.append(f"{os.path.basename(src)}: {e}")
+            elif isinstance(err, PartialMove):
+                self.retarget(src, dst)
+                errors.append(partial_move_text(err))
+            elif err is None and r == "missing":
+                errors.append(T(f"«{name}» ya no está donde quedó."))
+            elif err is None and r == "nodir":
+                errors.append(T(f"«{name}» se queda donde está: su carpeta original ya no existe."))
+            elif err is None and r == "clash":
+                errors.append(T(f"Ya hay otro «{os.path.basename(dst)}» en ese lugar."))
+            else:
+                errors.append(f"{name}: {err}")
         self.push_undo(label, undo)   # Ctrl+Z lo vuelve a deshacer
-        cd = self.current_dir
-        while cd and not os.path.isdir(cd):
-            cd = os.path.dirname(cd)
-        self.current_dir = cd
+        self._follow_dir([(b, a) for a, b in undo])
         self.after_fs_change()
         self.statusBar().showMessage(T(f"Rehecho: {label} ({ok} elemento(s))."))
         if errors:
@@ -407,11 +689,13 @@ class FilesMixin:
                     n += 1
                 dst = f"{root} ({n}){ext}"
             try:
-                self.fs_retry(shutil.move, src, dst)
+                safe_move(src, dst, QApplication.processEvents)   # nunca «dentro de» otra copia ni sobrescribiendo
                 moved += 1
                 undo.append((dst, src))
-                if os.path.isfile(dst):
-                    self.retarget(src, dst)
+                self.retarget(src, dst)   # archivo o carpeta (con todas sus canciones)
+            except PartialMove as e:   # carpeta a otra unidad: copiada, pero el original no se pudo borrar entero
+                self.retarget(src, dst)
+                errors.append(partial_move_text(e))
             except Exception as e:
                 errors.append(f"{name}: {e}")
                 failed.append(src)
@@ -456,26 +740,22 @@ class FilesMixin:
                 while os.path.exists(f"{root} ({n}){ext}"):
                     n += 1
                 dst = f"{root} ({n}){ext}"
-            for attempt in range(20):   # «en uso» un instante (miniatura, antivirus…): se reintenta ~3 s
-                try:
-                    shutil.move(src, dst)
-                    return dst
-                except PermissionError:
-                    if attempt == 19:
-                        raise
-                    time.sleep(0.15)
+            return safe_move(src, dst)   # «en uso» un instante: reintenta ~3 s solo el paso que falló
 
         res = self.run_batch(f"Moviendo {len(jobs)} elementos…", jobs, one) if jobs else []
         moved, failed, undo = 0, [], []
         for src, dst, err in res:
+            if isinstance(err, PartialMove):
+                self.retarget(src, err.dst)
+                errors.append(partial_move_text(err))
+                continue
             if err is not None or not dst:
                 errors.append(f"{os.path.basename(src)}: {err}")
                 failed.append(src)
                 continue
             moved += 1
             undo.append((dst, src))
-            if os.path.isfile(dst):
-                self.retarget(src, dst)
+            self.retarget(src, dst)
         self.push_undo(T("mover"), undo)
         self.statusBar().showMessage(f"{moved} elemento(s) movido(s) a {target}")
         if errors:
@@ -540,19 +820,34 @@ class FilesMixin:
         return t.strip(" -_.,")
 
     @staticmethod
-    def strip_numbering(text):
+    def strip_numbering(text, track=None):
         """«8. Canción» / «8.1 Canción» / «08 - Canción» / «8) Canción» / «2-09. Canción» → «Canción».
-        No toca títulos que empiezan con un número de verdad («7 Rings», «99 Luftballons», «9-1-1»)."""
+        No toca títulos que empiezan con un número de verdad («7 Rings», «99 Luftballons», «9-1-1», «50 Cent - In Da
+        Club», «3 Doors Down - Kryptonite»). track: el número de pista de las etiquetas (si se sabe)."""
         t = text or ""
         m = re.match(r"\s*\d{1,2}\s*[-–_]\s*\d{1,3}\s*[.)\-–_]?\s+"     # disco-pista: «2-09. Canción»
                      r"|\s*\d{1,3}\.\d{1,2}\s*[.)\-–_]?\s+"                  # «8.1 Canción»
                      r"|\s*\d{1,3}\s*[.)\-–_]\s*", t)                        # «8. Canción», «08 - Canción»
         if not m:
             # solo un espacio detrás del número: «03 Grupo Néctar - El Arbolito». Se quita si lleva cero delante
-            # («03») o si detrás viene «Artista - Título»; así «7 Rings» o «99 Luftballons» no se tocan.
+            # («03») o si el número es el de la pista de la canción (etiquetas). Así «7 Rings», «99 Luftballons»,
+            # «50 Cent - In Da Club» o «3 Doors Down - Kryptonite» no se tocan.
             m2 = re.match(r"\s*(\d{1,3})\s+", t)
-            if m2 and (m2.group(1).startswith("0") and len(m2.group(1)) > 1 or " - " in t[m2.end():]):
-                m = m2
+            if m2:
+                num = m2.group(1)
+                tr_ = str(track or "").split("/")[0].strip()
+                same_track = tr_.isdigit() and int(tr_) > 0 and int(tr_) == int(num)
+                if (num.startswith("0") and len(num) > 1) or same_track:
+                    m = m2
+        if m:
+            # «311 - Amber», «112 - Peaches & Cream»: un número de 3 cifras sin cero delante seguido de guion suele ser
+            # el nombre del grupo. Solo se quita si coincide con la pista (8 → «108 - …» o «8 - …» en disco 1).
+            g3 = re.match(r"\s*([1-9]\d{2})\s*[-–_]", t)
+            if g3:
+                tr3 = str(track or "").split("/")[0].strip()
+                n3 = int(g3.group(1))
+                if not (tr3.isdigit() and int(tr3) > 0 and (int(tr3) == n3 or int(tr3) == n3 % 100)):
+                    return t
         if not m:
             return t
         rest = t[m.end():].strip()
@@ -634,13 +929,17 @@ class FilesMixin:
                 stem = os.path.splitext(os.path.basename(p))[0]
                 title = self.val(p, "title")
                 album = self.val(p, "album")
+                try:
+                    track = self.val(p, "tracknumber")   # «8 Canción» con pista 8: ese 8 sí es la numeración
+                except Exception:
+                    track = None
                 nstem = self.strip_parens(stem, c_sq.isChecked()) if c_file.isChecked() else stem
                 if c_num.isChecked() and c_file.isChecked():
-                    nstem = self.strip_numbering(nstem)
+                    nstem = self.strip_numbering(nstem, track)
                 ntitle = self.strip_parens(title, c_sq.isChecked()) if (c_title.isChecked() and title) else title
                 nalbum = self.strip_parens(album, c_sq.isChecked()) if (c_album.isChecked() and album) else album
                 if c_num.isChecked():
-                    ntitle = self.strip_numbering(ntitle) if (c_title.isChecked() and ntitle) else ntitle
+                    ntitle = self.strip_numbering(ntitle, track) if (c_title.isChecked() and ntitle) else ntitle
                     nalbum = self.strip_numbering(nalbum) if (c_album.isChecked() and nalbum) else nalbum
                 nstem = safe_filename(nstem) or stem
                 ntitle = ntitle or title
@@ -852,7 +1151,20 @@ class FilesMixin:
         fw = QApplication.focusWidget()
         if fw is self.tree or fw is self.tree2:
             return fw.selected_dirs()
+        if self._list_focused(fw):   # en la lista sin nada marcado: nada (no la carpeta abierta del árbol)
+            return self.selected_all_paths()
         return self.selected_all_paths() or self.active_tree.selected_dirs()
+
+    def _list_focused(self, fw=None):
+        """¿El foco está en la lista de canciones (o en algo dentro de ella, como el cuadro de renombrar)?"""
+        fw = fw if fw is not None else QApplication.focusWidget()
+        lst = getattr(self, "list", None)
+        if fw is None or lst is None:
+            return False
+        try:
+            return fw is lst or lst.isAncestorOf(fw)
+        except RuntimeError:
+            return False
 
     def clip_set(self, mode):
         paths = self.selection_paths()
@@ -980,15 +1292,46 @@ class FilesMixin:
         paths = [p for p in paths if not (os.path.isdir(p) and self.is_protected(p))]
         if not paths:
             return
-        txt = "\n".join(os.path.basename(p) for p in paths[:10]) + ("\n…" if len(paths) > 10 else "")
-        how = "a la papelera" if send2trash else "de forma PERMANENTE"
-        ask = (confirm and int(self.cfg.value("confirm_delete", 1) or 0)) or not send2trash  # sin papelera siempre
-        if ask and QMessageBox.question(self, "Eliminar", f"¿Eliminar {how}?\n\n{txt}") != QMessageBox.StandardButton.Yes:
-            return
         if getattr(self, "_deleting", None) is not None and self._deleting.isRunning():
             self.statusBar().showMessage(T("Espera: todavía se están eliminando los anteriores…"))
             return
         paths = [os.path.normpath(p) for p in paths]
+        # memorias USB, tarjetas SD y discos de red no tienen papelera: Windows lo borra PARA SIEMPRE sin avisar.
+        # Se pregunta SIEMPRE (aunque esté apagado «confirmar al eliminar») y no se ofrece Ctrl+Z para esos.
+        drive_ok = {}
+
+        def bin_ok(p):
+            k = os.path.splitdrive(os.path.abspath(p))[0].lower()
+            if k not in drive_ok:
+                try:
+                    drive_ok[k] = has_recycle_bin(p)
+                except Exception:
+                    drive_ok[k] = False
+            return drive_ok[k]
+        nobin = [p for p in paths if not send2trash or not bin_ok(p)] if sys.platform == "win32" or not send2trash else []
+        if nobin and send2trash:
+            ntxt = "\n".join(os.path.basename(p) for p in nobin[:10]) + ("\n…" if len(nobin) > 10 else "")
+            rest = len(paths) - len(nobin)
+            mb = QMessageBox(self)
+            mb.setIcon(QMessageBox.Icon.Warning)
+            mb.setWindowTitle(T("Eliminar para siempre"))
+            mb.setText(T("Estos archivos están en una memoria USB, una tarjeta o un disco de red: Windows no tiene "
+                         "papelera ahí y se borrarán PARA SIEMPRE (no se podrán recuperar ni deshacer con Ctrl+Z).")
+                       + "\n\n" + T("¿Seguir?"))
+            mb.setInformativeText(ntxt + (("\n\n" + T(f"Los otros {rest} van a la papelera, como siempre.")) if rest else ""))
+            yes = mb.addButton(T("Borrar para siempre"), QMessageBox.ButtonRole.DestructiveRole)
+            no = mb.addButton(T("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+            mb.setDefaultButton(no)
+            mb.setEscapeButton(no)
+            mb.exec()
+            if mb.clickedButton() is not yes:
+                return
+        else:
+            txt = "\n".join(os.path.basename(p) for p in paths[:10]) + ("\n…" if len(paths) > 10 else "")
+            how = "a la papelera" if send2trash else "de forma PERMANENTE"
+            ask = (confirm and int(self.cfg.value("confirm_delete", 1) or 0)) or not send2trash  # sin papelera siempre
+            if ask and QMessageBox.question(self, "Eliminar", f"¿Eliminar {how}?\n\n{txt}") != QMessageBox.StandardButton.Yes:
+                return
         self.release_if(paths)
         self._watch_paused_until = time.monotonic() + 3600   # sin vigilar carpetas mientras se borra
         # se ocultan ya de la lista y los árboles (el borrado real sigue en segundo plano, sin trabar el programa)
@@ -1006,13 +1349,15 @@ class FilesMixin:
         self.statusBar().showMessage(T(f"Eliminando {len(paths)} elemento(s)…"))
         w = DeleteWorker(paths, send2trash)
         redoing = getattr(self, "_redoing", False)
-        w.done.connect(lambda ok, errors, paths=paths: self.delete_done(paths, ok, errors, label, redoing))
+        nobin_set = set(nobin)
+        w.done.connect(lambda ok, errors, paths=paths: self.delete_done(paths, ok, errors, label, redoing, nobin_set))
         self._deleting = w
         w.start()
 
-    def delete_done(self, paths, ok, errors, label=None, redoing=False):
+    def delete_done(self, paths, ok, errors, label=None, redoing=False, nobin=()):
         self._watch_paused_until = 0
-        gone = [p for p in paths if not os.path.exists(p)]
+        gone_all = [p for p in paths if not os.path.exists(p)]
+        gone = [p for p in gone_all if p not in nobin]   # sin papelera (USB, red…) no hay nada que recuperar
         if gone and send2trash and sys.platform == "win32":   # a la papelera: se puede deshacer con Ctrl+Z
             if not hasattr(self, "trash_undo"):
                 self.trash_undo = []
@@ -1029,8 +1374,12 @@ class FilesMixin:
                 self.chosen.discard(p)
         self.after_fs_change()
         self.update_watch()
-        self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s). Ctrl+Z para deshacer.") if not errors else
-                                     T(f"{ok} eliminado(s), {len(errors)} con error."))
+        if errors:
+            self.statusBar().showMessage(T(f"{ok} eliminado(s), {len(errors)} con error."))
+        elif gone and send2trash and sys.platform == "win32":
+            self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s). Ctrl+Z para deshacer."))
+        else:
+            self.statusBar().showMessage(T(f"{ok} elemento(s) eliminado(s) para siempre."))
         if errors:
             QMessageBox.warning(self, T("Eliminar"), "\n".join(errors[:15]))
 
@@ -1128,5 +1477,10 @@ class FilesMixin:
         if fw is self.tree or fw is self.tree2:
             self.active_tree = fw
             self.delete_selected()
-        else:
-            self.delete_paths(self.selected_all_paths() or self.active_tree.selected_dirs())
+            return
+        paths = self.selected_all_paths()
+        if not paths and (fw is None or self._list_focused(fw)):
+            # en la lista sin nada seleccionado: antes se borraba la carpeta abierta en el árbol (¡sin querer!)
+            self.statusBar().showMessage(T("No hay nada seleccionado para eliminar."))
+            return
+        self.delete_paths(paths or self.active_tree.selected_dirs())

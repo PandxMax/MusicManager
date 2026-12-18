@@ -138,7 +138,10 @@ class EditMixin:
         return self.tags_cache[p]
 
     def val(self, p, k):
-        return self.pending.get(p, {}).get(k, self.tags_of(p).get(k, ""))
+        ch = self.pending.get(p)
+        if ch and k in ch:   # lo pendiente manda (y no hace falta leer el archivo)
+            return ch[k]
+        return self.tags_of(p).get(k, "")
 
     def on_lyrics_edit(self):
         if not self._loading:
@@ -153,12 +156,15 @@ class EditMixin:
         except AttributeError:
             pass
 
-    def yes_no_save(self):
-        """«¿Desea guardar los cambios?» con solo Sí / No. Devuelve True si responde Sí."""
+    def yes_no_save(self, n=0):
+        """«¿Desea guardar los cambios?» con solo Sí / No. Devuelve True si responde Sí.
+        n: cuántas canciones tienen cambios (se muestra, porque «No» los descarta todos)."""
         mb = QMessageBox(self)
         mb.setIcon(QMessageBox.Icon.Question)
         mb.setWindowTitle("Cambios sin guardar")
         mb.setText("¿Desea guardar los cambios?")
+        if n:
+            mb.setInformativeText(T(f"{n} canción(es) con cambios sin guardar (en naranja). Si responde «No», se descartan."))
         yes = mb.addButton("Sí", QMessageBox.ButtonRole.YesRole)
         mb.addButton("No", QMessageBox.ButtonRole.NoRole)
         mb.setDefaultButton(yes)
@@ -171,7 +177,7 @@ class EditMixin:
         ps = [p for p in (paths if paths is not None else self.pending) if self.pending.get(p)]
         if not ps:
             return True
-        if self.yes_no_save():
+        if self.yes_no_save(len(ps)):
             self.save_all()
         else:
             for p in ps:
@@ -184,30 +190,24 @@ class EditMixin:
     def on_select(self):
         self.sel_timer.stop()
         new_paths = self.selected_paths()
-        if (self.cur_paths and set(new_paths) != set(self.cur_paths) and not getattr(self, "_in_prompt", False)
-                and not getattr(self, "_loading_dir", False)):
-            self._in_prompt = True
-            try:
-                ok = self.ask_unsaved(list(self.cur_paths))
-            finally:
-                self._in_prompt = False
-            if not ok:   # se queda donde estaba: vuelve a marcar la selección anterior
-                self.list.blockSignals(True)
-                self.list.clearSelection()
-                for p in self.cur_paths:
-                    r = self.row_index.get(p)
-                    if r is not None:
-                        self.list.item(r).setSelected(True)
-                self.list.blockSignals(False)
-                return
-            new_paths = self.selected_paths()
-        if (self.edited or self.lyrics_edited) and self.cur_paths:
-            self.apply_form()  # no pierdas lo que escribiste al cambiar de canción
+        # Los cambios pendientes (en naranja) se conservan al cambiar de selección: ya no se pregunta «¿Desea
+        # guardar?» cada vez (y responder «No» ya no tira lo hecho en otras canciones). Se guardan con «Guardar» /
+        # Ctrl+S; al cambiar de carpeta o al cerrar el programa sí se pregunta.
+        same = bool(self.cur_paths) and set(new_paths) == set(self.cur_paths)
+        keep, keep_lyrics = set(), False
+        if same:
+            # la misma selección (la lista se recargó sola mientras escribías): lo que estás escribiendo no se toca
+            keep, keep_lyrics = set(self.edited), self.lyrics_edited
+        else:
+            if (self.edited or self.lyrics_edited) and self.cur_paths:
+                self.apply_form()  # no pierdas lo que escribiste al cambiar de canción
+            self.edited.clear()
+            self.lyrics_edited = False
         paths = new_paths
         self.cur_paths = paths
-        self.edited.clear()
-        self.lyrics_edited = False
-        uncached = sum(1 for p in paths if p not in self.tags_cache and not self.pending.get(p))
+        # sin leer todavía (lo pendiente solo cuenta si ya trae todos los campos)
+        uncached = sum(1 for p in paths if p not in self.tags_cache
+                       and not all(k in self.pending.get(p, {}) for k in self.inputs))
         big = len(paths) > 1 and uncached > 12   # muchas sin leer todavía: no se traba leyendo todas
         key = tuple(paths)
         if key != getattr(self, "_sel_key", None):
@@ -215,24 +215,93 @@ class EditMixin:
         if big and self._sel_tries < 6:
             self._sel_tries += 1
             self._sel_retry.start()   # se vuelve a intentar cuando las miniaturas hayan leído las etiquetas
+        old_multi = getattr(self, "_multi_keys", set())
+        multi_keys = set()   # campos con «‹varios valores›»: vacíos a propósito, al guardar no se escriben
         for k, le in self.inputs.items():
+            if k in keep:
+                if k in old_multi:
+                    multi_keys.add(k)
+                continue
             if big:
-                le.setText("")
+                if le.text():
+                    le.setText("")
                 le.setPlaceholderText("‹varios valores›")
                 le.setEnabled(True)
+                multi_keys.add(k)
                 continue
             vs = {self.val(p, k) for p in paths}
             multi = len(vs) > 1
-            le.setText("" if multi or not vs else next(iter(vs)))
-            le.setCursorPosition(0)   # que se vea el principio del texto, no el final
+            if multi:
+                multi_keys.add(k)
+            txt = "" if multi or not vs else next(iter(vs))
+            if le.text() != txt or not same:
+                le.setText(txt)
+                le.setCursorPosition(0)   # que se vea el principio del texto, no el final
             le.setPlaceholderText("‹varios valores›" if multi else ("" if paths else "-"))
             le.setEnabled(bool(paths))
+        self._multi_keys = multi_keys
+        self.update_clear_actions()
         self.fill_tech(paths)
         dirs = {os.path.dirname(p) for p in paths}
         self.dir_le.setText(next(iter(dirs)) if len(dirs) == 1 else ("‹varios›" if dirs else ""))
         self.dir_le.setCursorPosition(0)
+        typed = self.lyrics.toPlainText() if keep_lyrics else None
+        if keep_lyrics:
+            cur_pos = self.lyrics.textCursor().position()
         self.show_current(self.current_path(), len(paths))
+        if keep_lyrics and len(paths) == 1:   # la letra que estabas escribiendo sigue igual
+            if self.lyrics.toPlainText() != typed:
+                self._loading = True
+                self.lyrics.setPlainText(typed)
+                c = self.lyrics.textCursor()
+                c.setPosition(min(cur_pos, len(typed)))
+                self.lyrics.setTextCursor(c)
+                self._loading = False
+            self.lyrics_edited = True
         self.update_suggestions()
+        self.update_dirty()
+
+    def update_clear_actions(self):
+        """Botón ✕ dentro de los campos con «‹varios valores›»: la única forma de vaciar ese dato en todas a la vez
+        (dejar el campo en blanco no borra nada: así escribir y borrar una letra no deja 1500 canciones sin título)."""
+        acts = getattr(self, "_clear_acts", None)
+        if acts is None:
+            acts = self._clear_acts = {}
+            for k, le in self.inputs.items():
+                a = QAction(icons.vicon("close"), "", le)
+                a.triggered.connect(lambda _=False, key=k: self.clear_field_all(key))
+                le.addAction(a, QLineEdit.ActionPosition.TrailingPosition)
+                a.setVisible(False)
+                acts[k] = a
+        n = len(self.cur_paths)
+        multi = getattr(self, "_multi_keys", set())
+        for k, a in acts.items():
+            on = n > 1 and k in multi
+            a.setVisible(on)
+            if on:
+                a.setToolTip(T(f"Vaciar este campo en las {n} canciones seleccionadas"))
+
+    def clear_field_all(self, key):
+        """Vacía a propósito un campo en todas las canciones seleccionadas (pendiente de guardar)."""
+        paths = list(self.cur_paths)
+        if not paths:
+            return
+        name = dict(FIELDS).get(key, key)
+        q = QMessageBox.question(self, T("Vaciar campo"), T(
+            f"¿Borrar «{name}» en las {len(paths)} canciones seleccionadas?\n\n"
+            f"Queda pendiente (en naranja) hasta que pulses «Guardar»."))
+        if q != QMessageBox.StandardButton.Yes:
+            return
+        self.edited.discard(key)
+        self.apply_form()
+        for p in paths:
+            self.pending.setdefault(p, {})[key] = ""
+        le = self.inputs.get(key)
+        if le is not None:
+            le.setText("")
+        self.mark_items()
+        self.on_select()
+        self.statusBar().showMessage(T(f"«{name}» vaciado en {len(paths)} canción(es) (pendiente de guardar, en naranja)."))
 
     def fill_tech(self, paths):
         icons_ = {"codec": "🎵", "enc": "🧩", "tag": "🏷", "bitrate": "⚡", "freq": "🔊", "dur": "⏱", "mode": "⚙",
@@ -386,9 +455,21 @@ class EditMixin:
         paths = self.cur_paths
         if not paths:
             return
-        for p in paths:
-            for k in self.edited:
-                self.pending.setdefault(p, {})[k] = self.inputs[k].text().strip()
+        multi = getattr(self, "_multi_keys", set())
+        for k in list(self.edited):
+            v = self.inputs[k].text().strip()
+            if not v and k in multi:
+                # campo «‹varios valores›» que quedó en blanco (p. ej. escribir y borrar una letra): no se toca nada.
+                # Para vaciarlo en todas a propósito está el botón ✕ del campo.
+                # Si antes ya se puso un valor común (pendiente en todas), el campo lo vuelve a mostrar: así lo que
+                # se ve es lo que se va a guardar.
+                vs = {self.pending[p][k] for p in paths if k in self.pending.get(p, {})}
+                if len(vs) == 1 and all(k in self.pending.get(p, {}) for p in paths):
+                    self.inputs[k].setText(next(iter(vs)))
+                    self.inputs[k].setCursorPosition(0)
+                continue
+            for p in paths:
+                self.pending.setdefault(p, {})[k] = v
         if self.lyrics_edited and len(paths) == 1:
             self.pending.setdefault(paths[0], {})["lyrics"] = self.lyrics.toPlainText()
         if self.edited or self.lyrics_edited:
@@ -419,10 +500,20 @@ class EditMixin:
         self.mark_items()
         self.show_current(self.current_path(), len(self.cur_paths))
 
+    def cover_search_busy(self):
+        """True si todavía hay una búsqueda de portadas en marcha (o eligiendo entre sus opciones)."""
+        w = getattr(self, "cov_worker", None)
+        return bool((w is not None and w.isRunning()) or getattr(self, "cov_busy", False)
+                    or (getattr(self, "cov_queue", None) and not getattr(self, "cov_reported", True)))
+
     def auto_cover(self):
         paths = list(self.cur_paths)
         if not paths:
             QMessageBox.information(self, "Portada automática", "Selecciona una o varias canciones primero.")
+            return
+        if self.cover_search_busy():
+            # una segunda búsqueda a la vez mezclaba portadas de un álbum en otro (o cerraba el programa)
+            self.statusBar().showMessage(T("Ya se están buscando portadas: espera a que termine esa búsqueda."))
             return
         self.apply_form()
         if len(paths) >= 12:   # leer la portada de cientos de archivos: en segundo plano
@@ -451,16 +542,25 @@ class EditMixin:
         self.cov_ok, self.cov_total, self.cov_fail = 0, len(todo), []
         self.cov_queue, self.cov_busy, self.cov_wdone, self.cov_first, self.cov_reported = [], False, False, False, False
         self.statusBar().showMessage(f"Buscando opciones de portada para {len(self.cov_groups)} álbum(es) en iTunes, Deezer y SoundCloud…")
+        self._cov_gen = getattr(self, "_cov_gen", 0) + 1
+        gen = self._cov_gen
         self.cov_worker = CoverWorker([g["q"] for g in self.cov_groups], 1200)
-        self.cov_worker.group_done.connect(self.cov_group_done)
-        self.cov_worker.finished_all.connect(self.cov_finished)
+        # cada búsqueda lleva su número: lo que llegue de una búsqueda vieja se descarta
+        self.cov_worker.group_done.connect(lambda i, cands, g=gen: self.cov_group_done(i, cands, g))
+        self.cov_worker.finished_all.connect(lambda g=gen: self.cov_finished(g))
         self.cov_worker.start()
 
-    def cov_group_done(self, i, cands):
+    def cov_group_done(self, i, cands, gen=None):
+        if gen is not None and gen != getattr(self, "_cov_gen", 0):
+            return
+        if not (0 <= i < len(self.cov_groups)):
+            return
         self.cov_queue.append((i, cands))
         self.cov_pump()
 
-    def cov_finished(self):
+    def cov_finished(self, gen=None):
+        if gen is not None and gen != getattr(self, "_cov_gen", 0):
+            return
         self.cov_wdone = True
         self.cov_pump()
 
@@ -582,7 +682,10 @@ class EditMixin:
         if not data:
             QMessageBox.information(self, "Mejorar calidad con IA", "Esta canción no tiene portada.")
             return
-        dlg = upscale.UpscaleDialog(self, self.cur_paths or [p], data)
+        # la primera es SIEMPRE la canción de la que sale la portada: con la casilla «usar en las N» desmarcada,
+        # la portada mejorada va solo a esa (antes podía ir a otra de la selección)
+        paths = [p] + [x for x in self.cur_paths if x != p]
+        dlg = upscale.UpscaleDialog(self, paths, data)
         i18n.retranslate(dlg)
         dlg.show()
         self._upscale = dlg
@@ -613,7 +716,7 @@ class EditMixin:
         if not self.pending:
             self.statusBar().showMessage("No hay cambios pendientes.")
             return
-        self.release_if(list(self.pending))
+        held = self.release_if(list(self.pending), keep=True)   # la que suena se suelta un momento y luego sigue
         errors, ok, skipped = [], 0, set()
         saved_paths = []
         save_lrc = bool(int(self.cfg.value("save_lrc_v2", 0) or 0))
@@ -639,7 +742,8 @@ class EditMixin:
                     pass
             return sk
 
-        todo = list(self.pending.items())
+        # copias: el hilo trabaja con lo que había al pulsar «Guardar»; si algo cambia mientras tanto, no se pierde
+        todo = [(p, dict(ch)) for p, ch in list(self.pending.items())]
         if len(todo) >= 6:   # muchos archivos: en segundo plano, con barra de progreso (la ventana no se congela)
             try:
                 self.thumbs.request(self.gen, [])
@@ -660,7 +764,13 @@ class EditMixin:
                 skipped |= sk or set()
                 ok += 1
                 saved_paths.append(path)
-                self.pending.pop(path, None)
+                cur = self.pending.get(path)
+                if cur is not None:   # se quita solo lo guardado (lo que cambió mientras tanto sigue pendiente)
+                    for k_, v_ in ch.items():
+                        if k_ in cur and cur[k_] == v_:
+                            del cur[k_]
+                    if not cur:
+                        self.pending.pop(path, None)
                 self.meta.pop(path, None)
                 self.tags_cache.pop(path, None)
                 TECH_MEM.pop(path, None)
@@ -669,6 +779,13 @@ class EditMixin:
             except Exception as e:
                 errors.append(f"{os.path.basename(path)}: {e}")
         tagundo.discard_if_empty(undo)
+        if undo.failed_names():   # no se pudo guardar la copia para deshacer de alguna canción
+            errors.append(T("No se pudo guardar la copia para deshacer (Ctrl+Z) de: ") + ", ".join(undo.failed_names()[:5]))
+        self.resume_after_file(held)   # la canción que sonaba vuelve en el mismo punto (con su título nuevo)
+        try:
+            self.lib_forget_tags(saved_paths)   # la biblioteca del reproductor olvida las etiquetas viejas
+        except Exception:
+            note_quiet()
         saved_with_cover = [p for p in saved_paths if os.path.exists(p)]
         self.offer_m4a_rename(saved_with_cover)
         self.refresh_shell([p for p in saved_paths])
@@ -693,11 +810,20 @@ class EditMixin:
         try:
             import ctypes
             sh = ctypes.windll.shell32
+            # SHCNF_PATHW (0x0005) | SHCNF_FLUSHNOWAIT (0x3000): antes se usaba SHCNF_FLUSH, que espera a que el
+            # Explorador procese cada aviso; con 1500 archivos la ventana se quedaba congelada un buen rato
+            flags = 0x0005 | 0x3000
+            paths = list(paths)
+            if len(paths) <= 50:
+                for p in paths:
+                    sh.SHChangeNotify(0x00002000, flags, ctypes.c_wchar_p(os.path.normpath(p)), None)   # UPDATEITEM
+            dirs = []   # muchas: un solo aviso por carpeta distinta
             for p in paths:
-                sh.SHChangeNotify(0x00002000, 0x0005 | 0x1000, ctypes.c_wchar_p(os.path.normpath(p)), None)   # UPDATEITEM
-            if paths:
-                d = os.path.normpath(os.path.dirname(paths[0]))
-                sh.SHChangeNotify(0x00001000, 0x0005 | 0x1000, ctypes.c_wchar_p(d), None)                       # UPDATEDIR
+                d = os.path.normpath(os.path.dirname(p))
+                if d not in dirs:
+                    dirs.append(d)
+            for d in dirs:
+                sh.SHChangeNotify(0x00001000, flags, ctypes.c_wchar_p(d), None)                           # UPDATEDIR
         except Exception:
             note_quiet()
 
@@ -713,28 +839,47 @@ class EditMixin:
             "Explorador sí enseña la imagen.")
         if ans != QMessageBox.StandardButton.Yes:
             return
-        mapping = {}
+        mapping, held = {}, None
         for p in mp4:
             new = os.path.splitext(p)[0] + ".m4a"
             if os.path.exists(new):
                 continue
             try:
-                self.release_if([p])
+                h = self.release_if([p], keep=True)
+                held = held or h
                 os.rename(p, new)
                 mapping[p] = new
             except OSError:
                 pass
+        self.resume_after_file(held, mapping)
         if not mapping:
             return
         for lst in list(self.pl_lists.values()) + [self.playlist]:   # en el sitio, para no romper la lista activa
             lst[:] = [mapping.get(x, x) for x in lst]
         if self.playing_path in mapping:
             self.playing_path = mapping[self.playing_path]
-        for old in mapping:
-            self.meta.pop(old, None)
-            self.tags_cache.pop(old, None)
+        for old, new in mapping.items():
+            self.retarget(old, new)   # lo pendiente, las sugerencias y lo elegido siguen con el archivo
+            self.meta.pop(new, None)
+            self.tags_cache.pop(new, None)
             TECH_MEM.pop(old, None)
+        self.retarget_tag_undo(mapping)
         self.refresh_shell(list(mapping.values()))
+
+    def retarget_tag_undo(self, mapping):
+        """Las copias para deshacer (Ctrl+Z) de las etiquetas están apuntadas con la ruta vieja: tras renombrar
+        .mp4 → .m4a se pasan a la nueva, así Ctrl+Z sigue deshaciendo ese «Guardar» (antes fallaba con
+        «ya no está en su sitio»)."""
+        try:
+            import tagundo
+            with tagundo._lock:
+                for g in tagundo._groups:
+                    with g._lk:
+                        for old, new in mapping.items():
+                            if old in g.items and new not in g.items:
+                                g.items[new] = g.items.pop(old)
+        except Exception:
+            note_quiet()
 
     def resize_covers(self, side):
         """Cuadradas (1000×1000, 600×600…): se reducen solas. Las que no son cuadradas (700×1200…): se abre una
@@ -753,6 +898,8 @@ class EditMixin:
             if not data:
                 return ("skip",)
             w, h = cover_dims(data)
+            if w <= 0 or h <= 0:   # la imagen no se puede leer (dañada o formato raro): se deja como está
+                return ("skip",)
             if not covercrop.is_square(w, h):
                 return ("odd", data)   # no es cuadrada: se recorta después, eligiendo la parte
             new = prepare_cover(data, side)
@@ -928,9 +1075,20 @@ class EditMixin:
         if not self.cur_paths:
             return
         data = None
-        cb = QApplication.clipboard().image()
-        if self.cover_clip is not None and (cb.isNull() or (self.cover_clip_img is not None
-                                                            and cb.size() == self.cover_clip_img.size())):
+        clip = QApplication.clipboard()
+        cb = clip.image()
+        ours = False
+        if self.cover_clip is not None and not cb.isNull() and self.cover_clip_img is not None \
+                and cb.size() == self.cover_clip_img.size():
+            # ¿la imagen del portapapeles es la que copiamos aquí? Antes bastaba con que midiera lo mismo, y una
+            # imagen copiada luego desde el navegador (también de 600×600, por ejemplo) pegaba la portada vieja.
+            # Ahora se comparan los píxeles (si no coinciden, se pega la del portapapeles).
+            try:
+                f_ = QImage.Format.Format_RGB32
+                ours = cb.convertToFormat(f_) == self.cover_clip_img.convertToFormat(f_)
+            except Exception:
+                ours = False
+        if self.cover_clip is not None and (cb.isNull() or ours):
             data = self.cover_clip  # la que copiamos aquí (conserva su calidad original)
         elif not cb.isNull():  # una imagen copiada desde otro programa
             ba = QByteArray()

@@ -23,19 +23,41 @@ COMMON = ["Phonk", "Drift Phonk", "Melodic Techno", "Techno", "Tech House", "Dee
           "Smooth Jazz", "Bossa Nova", "Ambient", "Downtempo", "Chillout", "Trip Hop", "Orchestral", "Video Game Music"]
 BAD_TAGS = {"seen live", "favorites", "favourite", "albums i own", "british", "american", "english", "japanese",
             "spanish", "male vocalists", "female vocalists", "usa", "uk", "german", "french", "love", "beautiful"}
-UA = "MusicManager/genres (https://github.com/PandxMax/MusicManager)"
+from version import APP_VERSION
+
+
+def mb_quote(text):
+    """Dentro de una frase entre comillas de MusicBrainz solo hay que escapar \" y \\."""
+    return str(text or "").replace("\\", "\\\\").replace('"', '\\"')
+
+
+UA = f"MusicManager/{APP_VERSION} (https://github.com/PandxMax/MusicManager)"
 
 
 def norm(t):
-    t = unicodedata.normalize("NFKD", (t or "").lower())
-    t = "".join(c for c in t if not unicodedata.combining(c))
+    """Minúsculas, sin tildes de las letras latinas y sin signos. Conserva cualquier otro alfabeto: antes los
+    álbumes en japonés, coreano o cirílico quedaban vacíos y todos los de un artista se juntaban en uno."""
+    out = []
+    for c in unicodedata.normalize("NFKD", t or ""):
+        if unicodedata.combining(c) and out and "a" <= out[-1].lower() <= "z":
+            continue   # «é» → «e», pero «ガ» o «й» no se tocan
+        out.append(c)
+    t = unicodedata.normalize("NFC", "".join(out)).casefold()
     t = re.sub(r"\(.*?\)|\[.*?\]", " ", t)
-    return re.sub(r"[^0-9a-z]+", " ", t).strip()
+    return re.sub(r"[\W_]+", " ", t).strip()
+
+
+def match_key(t):
+    """Para comparar títulos: norm(), o si no queda nada («!!!», «(…)»), el texto tal cual en minúsculas."""
+    return norm(t) or (t or "").casefold().strip()
+
+
+GENERIC_NORM = {norm(g) for g in GENERIC}
 
 
 def is_generic(genre):
     parts = [norm(p) for p in re.split(r"[;/,|]", genre or "")]
-    return all(p in {norm(g) for g in GENERIC} for p in parts)
+    return all(p in GENERIC_NORM for p in parts)
 
 
 def cache_path():
@@ -48,9 +70,16 @@ def cache_path():
 def load_cache():
     try:
         with open(cache_path(), "r", encoding="utf-8") as fh:
-            return json.load(fh)
+            c = json.load(fh)
     except (OSError, ValueError):
         return {}
+    if not isinstance(c, dict):
+        return {}
+    # las versiones anteriores juntaban los nombres no latinos en una clave vacía: «artista|» (todos los álbumes
+    # en japonés, ruso… de ese artista) o «|álbum» (ese álbum de todos los artistas no latinos), con un solo género
+    # para todos. Esas entradas se olvidan (se vuelven a buscar); las demás claves siguen igual
+    return {k: v for k, v in c.items() if isinstance(v, dict) and
+            (k.startswith("song|") or not (k.endswith("|") or k.startswith("|")))}
 
 
 def save_cache(c):
@@ -83,8 +112,11 @@ class ScanWorker(QThread):
                 t = {}
             artist = t.get("albumartist") or t.get("artist") or ""
             album = t.get("album") or ""
-            if self.by_album and album:
-                key = norm(artist) + "|" + norm(album)
+            alb_key = (norm(album) or "=" + album.casefold().strip()) if album.strip() else ""
+            if self.by_album and alb_key:
+                # sin artista: «?» (así no se confunde con las claves viejas «|álbum», que se olvidan al cargar)
+                art_key = (norm(artist) or "=" + artist.casefold().strip()) if artist.strip() else "?"
+                key = art_key + "|" + alb_key
                 label = album
             else:
                 key = "song|" + p
@@ -122,21 +154,24 @@ class MBWorker(QThread):
             if self.isInterruptionRequested():
                 break
             self.progress.emit(n, len(self.groups))
+            want_t, want_a = match_key(g["album"] or g["title"] or g["label"]), norm(g["artist"])
+            if not want_t:   # sin título no se busca: cualquier resultado valdría y el género sería al azar
+                self.found.emit(g["key"], "", [])
+                continue
             try:
                 if g["album"]:
-                    q = f'releasegroup:"{g["album"]}"' + (f' AND artist:"{g["artist"]}"' if g["artist"] else "")
+                    q = f'releasegroup:"{mb_quote(g["album"])}"' + (f' AND artist:"{mb_quote(g["artist"])}"' if g["artist"] else "")
                     url = "https://musicbrainz.org/ws/2/release-group/?fmt=json&limit=5&query=" + urllib.parse.quote(q)
                     items = self.get(url).get("release-groups", [])
                     title_of = lambda it: it.get("title", "")
                 else:
-                    q = f'recording:"{g["title"] or g["label"]}"' + (f' AND artist:"{g["artist"]}"' if g["artist"] else "")
+                    q = f'recording:"{mb_quote(g["title"] or g["label"])}"' + (f' AND artist:"{mb_quote(g["artist"])}"' if g["artist"] else "")
                     url = "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=5&query=" + urllib.parse.quote(q)
                     items = self.get(url).get("recordings", [])
                     title_of = lambda it: it.get("title", "")
                 tags = {}
-                want_t, want_a = norm(g["album"] or g["title"] or g["label"]), norm(g["artist"])
                 for it in items:
-                    if norm(title_of(it)) != want_t:
+                    if match_key(title_of(it)) != want_t:
                         continue
                     names = norm(" ".join(c.get("name", "") for c in it.get("artist-credit", []) if isinstance(c, dict)))
                     if want_a and want_a not in names and names not in want_a:

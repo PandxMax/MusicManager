@@ -159,6 +159,7 @@ class ToolsMixin:
             return
         dlg = dupes.DupesDialog(folder, AUDIO_EXT, self, on_changed=self.refresh_dir, on_open=self.reveal_file,
                                 send2trash=send2trash)
+        i18n.retranslate(dlg)
         dlg.show()
         self._dupes = dlg
 
@@ -291,6 +292,12 @@ class ToolsMixin:
         off = 0.0
         if self.player is not None and self.playing_path and os.path.normpath(self.playing_path) == os.path.normpath(path):
             off = self.player.position() / 1000.0
+        old = getattr(self, "_fx", None)
+        try:   # una sola ventana de efectos a la vez (la anterior se cierra y limpia su muestra)
+            if old is not None and old.isVisible():
+                old.close()
+        except RuntimeError:
+            pass
         dlg = fx.FxDialog(path, self, offset=off, release=self.fx_release, on_saved=self.fx_done)
         i18n.retranslate(dlg)
         dlg.show()

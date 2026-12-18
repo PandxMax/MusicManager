@@ -1,5 +1,5 @@
 """Descargar el audio de YouTube o SoundCloud como MP3 (con yt-dlp + ffmpeg)."""
-import os
+import os, sys, shutil, tempfile
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit, QPushButton,
                              QComboBox, QProgressBar, QPlainTextEdit, QFileDialog)
@@ -16,6 +16,7 @@ class DlWorker(QThread):
     def __init__(self, url, outdir, kbps):
         super().__init__()
         self.url, self.outdir, self.kbps = url, outdir, kbps
+        self.renamed = []   # [(nombre original, nombre usado)] cuando ya existía una canción con ese nombre
 
     def run(self):
         try:
@@ -46,10 +47,19 @@ class DlWorker(QThread):
             elif d.get("status") == "finished":
                 self.progress.emit(99, "Convirtiendo a MP3…")
 
-        before = set(os.listdir(self.outdir)) if os.path.isdir(self.outdir) else set()
+        # Se descarga en una carpeta temporal dentro del destino (misma unidad) y luego se mueve el MP3 con un
+        # nombre libre: así nunca se reemplaza una canción que ya tengas con el mismo título.
+        clean_old_tmp(self.outdir)
+        try:
+            tmp = tempfile.mkdtemp(prefix=TMP_PREFIX, dir=self.outdir)
+        except OSError as e:
+            self.fail.emit(T("No se puede escribir en la carpeta de destino: ") + str(e))
+            return
+        _mark_tmp(tmp)
+        _hide(tmp)
         opts = {
             "format": "bestaudio/best",
-            "outtmpl": os.path.join(self.outdir, "%(title)s.%(ext)s"),
+            "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s"),
             "noplaylist": True,
             "quiet": True,
             "no_warnings": True,
@@ -65,38 +75,101 @@ class DlWorker(QThread):
         if ff:
             opts["ffmpeg_location"] = ff
         try:
-            with yt_dlp.YoutubeDL(opts) as y:
-                y.download([self.url])
-        except Exception as e:
-            self.cleanup(before, [])
-            self.fail.emit(str(e))
-            return
-        after = set(os.listdir(self.outdir))
-        new = sorted(os.path.join(self.outdir, f) for f in after - before if f.lower().endswith(".mp3")
-                     and not f.lower().endswith(".temp.mp3"))
-        self.cleanup(before, new)
-        self.done.emit(new)
-
-    TEMP_EXT = (".part", ".ytdl", ".temp.mp3", ".webm", ".m4a", ".opus", ".ogg", ".webp", ".jpg", ".png", ".tmp")
-
-    def cleanup(self, before, mp3s):
-        """Borra los restos que deja la descarga (audio original, .part, .ytdl…): solo archivos nuevos de esta descarga."""
-        stems = {os.path.splitext(os.path.basename(m))[0].lower() for m in mp3s}
-        try:
-            names = set(os.listdir(self.outdir)) - set(before)
-        except OSError:
-            return
-        for f in names:
-            low = f.lower()
-            if low.endswith(".mp3") and not low.endswith(".temp.mp3"):
-                continue
-            temp = low.endswith((".part", ".ytdl", ".temp.mp3")) or ".part-frag" in low
-            same = any(low.startswith(st + ".") for st in stems) and low.endswith(self.TEMP_EXT)
-            if temp or same:
+            try:
+                with yt_dlp.YoutubeDL(opts) as y:
+                    y.download([self.url])
+            except Exception as e:
+                self.fail.emit(str(e))
+                return
+            new, renamed = [], []
+            for f in sorted(os.listdir(tmp)):
+                low = f.lower()
+                if not low.endswith(".mp3") or low.endswith(".temp.mp3"):
+                    continue
+                dst = free_name(os.path.join(self.outdir, f))
                 try:
-                    os.remove(os.path.join(self.outdir, f))
-                except OSError:
-                    pass
+                    dst = move_new(os.path.join(tmp, f), dst)   # puede cambiar el nombre si justo apareció otro
+                except OSError as e:
+                    self.log.emit(f"{f}: {e}")
+                    continue
+                new.append(dst)
+                if os.path.basename(dst) != f:
+                    renamed.append((f, os.path.basename(dst)))
+            self.renamed = renamed
+            self.done.emit(new)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)   # restos: audio original, .part, .ytdl, miniaturas…
+
+
+TMP_PREFIX = ".mm_descarga_"
+TMP_MARK = "creada_por_music_manager.txt"   # señal de que la carpeta temporal la hizo el programa
+
+
+def _mark_tmp(path):
+    """Deja una señal dentro de la carpeta temporal: solo se borran solas las carpetas que la tengan."""
+    try:
+        with open(os.path.join(path, TMP_MARK), "w", encoding="utf-8") as fh:
+            fh.write("Carpeta temporal de una descarga de Music Manager. Se borra sola.\n")
+    except OSError:
+        pass
+
+
+def _hide(path):
+    """En Windows, oculta la carpeta temporal para que no se vea mientras se descarga."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)
+        except Exception:
+            pass
+
+
+def clean_old_tmp(folder, hours=6):
+    """Borra carpetas temporales de descargas que se cortaron (si el programa se cerró a la mitad)."""
+    import time
+    try:
+        for f in os.listdir(folder):
+            p = os.path.join(folder, f)
+            # solo carpetas con nuestro prefijo exacto, que no sean accesos directos/enlaces, que tengan la señal
+            # que deja el programa y que lleven horas sin cambiar (otra descarga podría estar usándolas)
+            if not f.startswith(TMP_PREFIX) or os.path.islink(p) or not os.path.isdir(p):
+                continue
+            if getattr(os.path, "isjunction", lambda _p: False)(p):
+                continue
+            if not os.path.isfile(os.path.join(p, TMP_MARK)):
+                continue
+            if time.time() - os.path.getmtime(p) > hours * 3600:
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def free_name(path):
+    """Si ya existe «Canción.mp3», devuelve «Canción (2).mp3» (o el primer número libre)."""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists(f"{base} ({n}){ext}"):
+        n += 1
+    return f"{base} ({n}){ext}"
+
+
+def move_new(src, dst):
+    """Mueve sin reemplazar nunca un archivo existente (si aparece justo entonces, busca otro nombre)."""
+    for _ in range(50):
+        try:
+            os.link(src, dst)        # falla si dst ya existe; mismo disco: instantáneo
+            os.remove(src)
+            return dst
+        except FileExistsError:
+            dst = free_name(dst)
+        except OSError:
+            break                    # el disco no admite enlaces (FAT32, exFAT…): se mueve con otro método
+    if os.path.exists(dst):
+        dst = free_name(dst)
+    shutil.move(src, dst)
+    return dst
 
 
 class YoutubeDialog(QDialog):
@@ -183,9 +256,12 @@ class YoutubeDialog(QDialog):
         self.go.setEnabled(True)
         self.bar.setValue(100)
         if not files:
-            self.status.setText(T("Terminó, pero no encuentro el MP3 nuevo (quizá ya existía)."))
+            self.status.setText(T("Terminó, pero no se creó ningún MP3. Mira los mensajes de abajo."))
         else:
             self.status.setText(T(f"✔ Listo: {os.path.basename(files[0])}. Se seleccionó en la lista para que le pongas metadatos y portada."))
+            ren = getattr(self.worker, "renamed", None) or []
+            for old, used in ren:
+                self.logbox.appendPlainText(T(f"Ya tenías una canción llamada «{old}»: no se tocó, la nueva se guardó como «{used}»."))
         if self.on_done:
             self.on_done(self.dir.text().strip(), files)
 

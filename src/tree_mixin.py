@@ -386,13 +386,8 @@ class TreeMixin:
         name, ok = QInputDialog.getText(self, "Renombrar carpeta", "Nuevo nombre:", text=os.path.basename(path))
         name = safe_filename(name)
         if ok and name and name != os.path.basename(path):
-            try:
-                self.release_if([path])
-                os.rename(path, os.path.join(os.path.dirname(path), name))
-            except Exception as e:
-                QMessageBox.warning(self, "Error", str(e))
-                return
-            self.after_fs_change()
+            # el mismo camino que al escribir sobre el nombre: se puede deshacer con Ctrl+Z y sigues dentro
+            self.do_rename_folder(path, name)
 
     def start_tree_rename(self, t, it, path):
         if not getattr(t, "_ren_hooked", False):
@@ -433,25 +428,30 @@ class TreeMixin:
                 t.blockSignals(False)
 
     def do_rename_folder(self, path, name):
+        from files_mixin import other_exists
         if name == os.path.basename(path):
             return
         new = os.path.join(os.path.dirname(path), name)
-        if os.path.exists(new):
+        # «abba» → «ABBA»: en Windows exists() dice que ya existe (es la misma carpeta); eso sí se deja
+        if other_exists(path, new):
             QMessageBox.warning(self, T("Renombrar carpeta"), T(f"Ya existe una carpeta llamada «{name}»."))
             self.refresh_trees()
             return
         try:
             self.release_if([path])
             self.fs_retry(os.rename, path, new)
-            self.push_undo(T("renombrar carpeta"), [(new, path)])
         except Exception as e:
             QMessageBox.warning(self, "Error", str(e))
             self.refresh_trees()
             return
+        # primero: los cambios pendientes de sus canciones pasan a la ruta nueva; luego Ctrl+Z; luego seguir dentro;
+        # y al final se recarga (así la lista ya se carga con los pendientes en su sitio)
+        self.retarget(path, new)
+        self.push_undo(T("renombrar carpeta"), [(new, path)])
         cd = self.current_dir or ""
         ncd, npath = os.path.normcase(os.path.normpath(cd)), os.path.normcase(os.path.normpath(path))
         if ncd == npath or ncd.startswith(npath + os.sep):   # estabas dentro: se sigue en la carpeta renombrada
-            self.current_dir = new + cd[len(path):]
+            self.current_dir = os.path.normpath(new) + os.path.normpath(cd)[len(os.path.normpath(path)):]
         self.after_fs_change()
         self.statusBar().showMessage(T(f"Carpeta renombrada a «{name}»."))
 

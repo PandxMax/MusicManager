@@ -31,6 +31,43 @@ from core import *  # noqa: F401,F403
 from workers import *  # noqa: F401,F403
 
 
+# Hilos (QThread) que siguen trabajando aunque se cierre la ventana que los lanzó. Si solo los guardaba la ventana y
+# esta se borraba (WA_DeleteOnClose), Python destruía el hilo en marcha y el programa se cerraba de golpe
+# («QThread: Destroyed while thread is still running»). Aquí se guardan hasta que terminan de verdad.
+_LIVE_THREADS = set()
+
+
+def _prune_threads():
+    for t_ in list(_LIVE_THREADS):
+        try:
+            done_ = t_.isFinished()
+        except RuntimeError:   # ya no existe
+            done_ = True
+        if done_:
+            _LIVE_THREADS.discard(t_)
+    if _LIVE_THREADS:   # «finished» llega un instante antes de que el hilo acabe del todo: se vuelve a mirar luego
+        QTimer.singleShot(500, _prune_threads)
+
+
+def keep_thread_alive(th):
+    """Guarda el hilo hasta que termine (aunque se cierre la ventana que lo lanzó)."""
+    _LIVE_THREADS.add(th)
+    th.finished.connect(lambda: QTimer.singleShot(50, _prune_threads))
+    return th
+
+
+def detach_thread(th, *signals):
+    """La ventana se cierra con el hilo todavía trabajando: se le quitan las conexiones a la ventana (que va a
+    desaparecer) para que, al terminar, no intente tocar algo que ya no existe. El hilo sigue guardado hasta acabar."""
+    if th is None:
+        return
+    for sig in signals:
+        try:
+            sig.disconnect()
+        except (TypeError, RuntimeError):
+            pass
+
+
 class TMenu(QMenu):
     """Menú contextual que traduce sus textos según el idioma elegido."""
     def addAction(self, *a):
@@ -1030,14 +1067,15 @@ class FolderTree(ClickGuard, QTreeWidget):
         for i in range(self.topLevelItemCount()):
             item = self.topLevelItem(i)
             tp = norm(item.data(0, PATH_ROLE))
-            if not (npath == tp or npath.startswith(tp + os.sep)):
+            # «D:\» (raíz de una unidad) ya termina en la barra: no se le añade otra
+            if not (npath == tp or npath.startswith(tp.rstrip(os.sep) + os.sep)):
                 continue
             while norm(item.data(0, PATH_ROLE)) != npath:
                 item.setExpanded(True)  # carga sus subcarpetas
                 nxt = None
                 for j in range(item.childCount()):
                     cp = item.child(j).data(0, PATH_ROLE)
-                    if cp and (npath == norm(cp) or npath.startswith(norm(cp) + os.sep)):
+                    if cp and (npath == norm(cp) or npath.startswith(norm(cp).rstrip(os.sep) + os.sep)):
                         nxt = item.child(j)
                         break
                 if nxt is None:
@@ -1113,10 +1151,17 @@ class MetaAIDialog(QDialog):
         self.status.setText("Buscando en iTunes, Deezer, MusicBrainz, Discogs y con la IA…")
         prov, model, key = self.settings
         tok = secret.get(self.main.cfg, "discogs_token")
-        self.worker = MetaAIWorker(prov, model, key, t, a, tok)
+        self.worker = keep_thread_alive(MetaAIWorker(prov, model, key, t, a, tok))
         self.worker.result.connect(self.on_result)
         self.worker.failed.connect(self.on_fail)
         self.worker.start()
+
+    def done(self, r):
+        # se cierra con la búsqueda en marcha: el hilo sigue guardado hasta acabar, pero ya no avisa a esta ventana
+        w, self.worker = self.worker, None
+        if w is not None:
+            detach_thread(w, w.result, w.failed)
+        super().done(r)
 
     def on_fail(self, msg):
         self.go.setEnabled(True)
@@ -1244,10 +1289,28 @@ class GenreChat(QDialog):
         self.render(thinking=True)
         self.btn_send.setEnabled(False)
         prov, model, key = self.settings
-        self.worker = ChatWorker(prov, model, key, list(self.history), self.system_prompt())
+        self.worker = keep_thread_alive(ChatWorker(prov, model, key, list(self.history), self.system_prompt()))
         self.worker.reply.connect(self.on_reply)
         self.worker.failed.connect(self.on_fail)
         self.worker.start()
+
+    def _stop_listening(self):
+        """La ventana se cierra (y se borra) con la IA todavía pensando: el hilo sigue guardado hasta acabar, pero
+        ya no avisa a esta ventana. La pregunta sin respuesta se quita de la conversación."""
+        w, self.worker = self.worker, None
+        if w is None:
+            return
+        detach_thread(w, w.reply, w.failed)
+        if self.history and self.history[-1]["role"] == "user":
+            self.history.pop()
+
+    def done(self, r):
+        self._stop_listening()
+        super().done(r)
+
+    def closeEvent(self, e):
+        self._stop_listening()
+        super().closeEvent(e)
 
     def on_reply(self, text):
         self.worker = None
@@ -1752,7 +1815,10 @@ class SongList(ClickGuard, QListWidget):
     def dropEvent(self, e):
         it = self._cursor_dir()
         self._set_hover(None)
-        e.acceptProposedAction()
+        # siempre «copiar» para quien arrastra: si se acepta «mover», el Explorador de Windows borra el original
+        # por su cuenta mientras el programa también lo está moviendo (lo mueve el programa, como en el árbol)
+        e.setDropAction(Qt.DropAction.CopyAction)
+        e.accept()
         if it is None:
             return
         paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]

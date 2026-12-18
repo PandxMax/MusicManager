@@ -4,7 +4,8 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                              QListWidget, QListWidgetItem, QCheckBox, QGridLayout)
 
-UA = "MusicManager/1.0 (https://github.com/PandxMax/MusicManager)"
+from version import APP_VERSION
+UA = f"MusicManager/{APP_VERSION} (https://github.com/PandxMax/MusicManager)"
 
 
 def http_get(url, headers=None, timeout=20):
@@ -74,6 +75,15 @@ def discogs(artist, title, album, token):
     return out
 
 
+_ALIVE = set()   # hilos que siguen trabajando: se guardan aquí hasta que terminan (si Python suelta un QThread
+                 # que aún corre, el programa se cierra de golpe: pasaba al pulsar Enter dos veces o cerrar la ventana)
+
+
+def _keep_alive(w):
+    _ALIVE.add(w)
+    w.finished.connect(lambda w=w: _ALIVE.discard(w))
+
+
 class SearchWorker(QThread):
     done = pyqtSignal(list)
     fail = pyqtSignal(str)
@@ -115,6 +125,7 @@ class TagSourceDialog(QDialog):
     def __init__(self, source, token, artist, title, album, parent=None):
         super().__init__(parent)
         self.source, self.token, self.results, self.w = source, token, [], None
+        self._seq, self._closed, self.cw = 0, False, None   # número de la búsqueda vigente (las viejas se ignoran)
         name = "MusicBrainz" if source == "musicbrainz" else "Discogs"
         self.setWindowTitle(f"{'🎼' if source == 'musicbrainz' else '💿'} Fuente de etiquetas: {name}")
         self.resize(640, 560)
@@ -164,20 +175,36 @@ class TagSourceDialog(QDialog):
             self.search()
 
     def search(self):
+        if self.w is not None and self.w.isRunning():
+            return   # ya hay una búsqueda en marcha (p. ej. Enter dos veces): se espera a que termine
+        self._seq += 1
+        seq = self._seq
         self.btn.setEnabled(False)
         self.status.setText("Buscando…")
         self.list.clear()
-        self.w = SearchWorker(self.source, self.token, self.e_artist.text().strip(), self.e_title.text().strip(),
-                              self.e_album.text().strip())
-        self.w.done.connect(self.on_results)
-        self.w.fail.connect(self.on_fail)
-        self.w.start()
+        self.results = []
+        self.ok.setEnabled(False)
+        w = SearchWorker(self.source, self.token, self.e_artist.text().strip(), self.e_title.text().strip(),
+                         self.e_album.text().strip())
+        w.done.connect(lambda res, s=seq: self.on_results(res, s))
+        w.fail.connect(lambda msg, s=seq: self.on_fail(msg, s))
+        _keep_alive(w)
+        self.w = w
+        w.start()
 
-    def on_fail(self, msg):
+    def _stale(self, seq):
+        """La respuesta es de una búsqueda vieja o la ventana ya se cerró: se ignora."""
+        return self._closed or (seq is not None and seq != self._seq)
+
+    def on_fail(self, msg, seq=None):
+        if self._stale(seq):
+            return
         self.btn.setEnabled(True)
         self.status.setText("⚠ " + msg)
 
-    def on_results(self, res):
+    def on_results(self, res, seq=None):
+        if self._stale(seq):
+            return
         self.btn.setEnabled(True)
         self.results = res
         if not res:
@@ -209,12 +236,25 @@ class TagSourceDialog(QDialog):
         if self.boxes["cover"].isChecked() and r.get("cover"):
             self.ok.setEnabled(False)
             self.status.setText("Descargando portada…")
+            if self.cw is not None and self.cw.isRunning():
+                return
             self.cw = CoverWorker(r["cover"], r.get("_hdr"))
             self.cw.done.connect(lambda data: self.finish(fields, data))
+            _keep_alive(self.cw)
             self.cw.start()
         else:
             self.finish(fields, None)
 
     def finish(self, fields, cover):
+        if self._closed:   # se cerró la ventana mientras bajaba la portada: no se aplica nada
+            return
         self.applied.emit(fields, cover)
         self.close()
+
+    def closeEvent(self, e):
+        self._closed = True   # los hilos que sigan trabajando terminan solos (están en _ALIVE) y se ignoran
+        super().closeEvent(e)
+
+    def done(self, r):   # Esc también cierra (sin pasar por closeEvent)
+        self._closed = True
+        super().done(r)

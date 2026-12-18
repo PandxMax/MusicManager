@@ -194,6 +194,9 @@ class ListMixin:
     def load_folder(self, path, keep=True, select=None):
         if not path or not os.path.isdir(path):
             return
+        if getattr(self, "_walking", False):   # aún se están buscando canciones en subcarpetas: se hace al terminar
+            QTimer.singleShot(300, lambda: self.load_folder(path, keep, select))
+            return
         if self.current_dir and os.path.normpath(path) != os.path.normpath(self.current_dir):
             if any(self.pending.values()) or self.edited or self.lyrics_edited:
                 if not self.ask_unsaved():
@@ -215,8 +218,7 @@ class ListMixin:
         self.current_dir = path
         self._resort_pending = False
         if self.chk_sub.isChecked():
-            files = [os.path.join(dp, f) for dp, _, fn in os.walk(path) for f in fn
-                     if os.path.splitext(f)[1].lower() in AUDIO_EXT]
+            files = self.walk_audio(path)
         else:
             files = []
             try:   # scandir ya sabe si es archivo (sin preguntar al disco por cada uno: mucho más rápido en Windows)
@@ -226,6 +228,8 @@ class ListMixin:
                             files.append(e.path)
             except OSError:
                 files = []
+        if getattr(self, "details", None) is not None:
+            self.details.gone.clear()   # «Detalles»: vuelve a intentar leer lo que antes no se pudo
         self.dir_snapshot = (path, self.dir_signature(path))
         files = self.sort_files(files)
         self.gen += 1
@@ -255,6 +259,9 @@ class ListMixin:
                     self.list.item(self.row_index[p]).setSelected(True)
             self.list.blockSignals(False)
             self.on_select()
+        elif set(self.selected_paths()) != set(self.cur_paths):
+            # carpeta nueva (o nada que volver a marcar): el editor ya no apunta a canciones de la lista anterior
+            self.on_select()
         self.mark_items()
         self.list.overlay.setText("Aquí no hay música todavía.\n\nElige otra carpeta a la izquierda o pega archivos con Ctrl+V.")
         self.list.overlay.setGeometry(self.list.viewport().rect())
@@ -266,6 +273,30 @@ class ListMixin:
         if self._resort_pending and not self._thumb_left:
             self._resort_pending = False
         self.update_watch()
+
+    def walk_audio(self, path):
+        """Canciones de la carpeta y de todas sus subcarpetas («Incluir subcarpetas»). Si tarda (miles de carpetas)
+        avisa abajo y la ventana se sigue pintando (no sale «No responde»); los clics esperan a que termine."""
+        files, t0, last, busy = [], time.monotonic(), 0.0, False
+        self._walking = True
+        try:
+            for dp, _dn, fn in os.walk(path):   # os.walk usa scandir: no pregunta al disco por cada archivo
+                for f in fn:
+                    if os.path.splitext(f)[1].lower() in AUDIO_EXT:
+                        files.append(os.path.join(dp, f))
+                now = time.monotonic()
+                if now - t0 > 0.4 and now - last > 0.25:
+                    if not busy:
+                        busy = True
+                        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                    last = now
+                    self.statusBar().showMessage(T(f"Buscando canciones en subcarpetas… {len(files)} encontradas"))
+                    QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        finally:
+            self._walking = False
+            if busy:
+                QApplication.restoreOverrideCursor()
+        return files
 
     def on_thumb(self, gen, f, img, lyrics, tags):
         """Las miniaturas llegan muy seguidas (cientos por segundo desde la caché): se juntan y se ponen por tandas,
@@ -291,6 +322,8 @@ class ListMixin:
                 self.apply_thumb(*args)
         finally:
             self.list.setUpdatesEnabled(True)
+        if getattr(self, "view_mode", "") == "details":   # las columnas que se pintaron vacías ya tienen datos
+            self.list.viewport().update()
         if getattr(self, "_resort_pending", False) and getattr(self, "_thumb_left", 1) <= 0 and self.current_dir:
             self._resort_pending = False   # ya se leyó todo: ahora sí se ordena por la columna elegida
             self.load_folder(self.current_dir, select=self.selected_paths() or None)
@@ -354,7 +387,13 @@ class ListMixin:
         it = self.list.currentItem()
         if it is not None and it.isSelected() and it.data(KIND_ROLE) != "dir":
             return it.data(PATH_ROLE)
-        return self.cur_paths[0] if self.cur_paths else None
+        if not getattr(self, "_filter_t", ""):
+            return self.cur_paths[0] if self.cur_paths else None
+        ri = getattr(self, "row_index", None) or {}
+        for p in self.cur_paths:   # con una búsqueda: nunca una canción que la búsqueda ocultó
+            if p in ri:
+                return p
+        return None
 
     def mark_items(self):
         for r in range(self.list.count()):
@@ -434,6 +473,8 @@ class ListMixin:
         if getattr(self, "_all_files", None) is None:
             return
         if t != getattr(self, "_filter_t", ""):
+            # lo que se estaba escribiendo va a las canciones que se veían seleccionadas, antes de cambiar la lista
+            self.apply_form()
             sel = set(self.selected_paths())
             cur = self.list.currentItem()
             cur_p = cur.data(PATH_ROLE) if cur is not None else None
@@ -451,6 +492,12 @@ class ListMixin:
                                              QItemSelectionModel.SelectionFlag.NoUpdate)
             finally:
                 self.list.blockSignals(False)
+            try:
+                # el editor pasa a ser SOLO de lo seleccionado que se ve: las canciones que la búsqueda ocultó ya no
+                # reciben lo que escribas, ni portadas, ni lo que pegues
+                if set(self.selected_paths()) != set(self.cur_paths):
+                    self.on_select()
+            finally:
                 self._loading_dir = False
             self.mark_items()
             self.list.verticalScrollBar().setValue(0)

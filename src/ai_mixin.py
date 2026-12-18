@@ -344,6 +344,11 @@ class AIMixin:
         settings = self.ai_settings()
         if not settings:
             return
+        try:   # el chat anterior pudo cerrarse ya (se borra al cerrar): no tocar un objeto borrado
+            if getattr(self, "chat_dlg", None) is not None:
+                self.chat_dlg.isVisible()
+        except RuntimeError:
+            self.chat_dlg = None
         self.chat_dlg = GenreChat(self, path, settings)
         self.chat_dlg.show()
 

@@ -30,6 +30,9 @@ from mutagen.easyid3 import EasyID3
 from core import *  # noqa: F401,F403
 from core import _clean_title, _main_artist, _norm  # noqa: F401
 
+# cómo se presenta el programa a los servicios de internet (MusicBrainz, LRCLIB, iTunes…): con la versión real
+APP_UA = f"MusicManager/{APP_VERSION} (https://github.com/PandxMax/MusicManager)"
+
 
 class AIBase(QThread):
     """Cliente común para Claude, ChatGPT y Gemini."""
@@ -40,7 +43,9 @@ class AIBase(QThread):
         self.provider, self.model, self.key = provider, model, key
 
     def post_with_retry(self, url, body, headers):
-        """Reintenta solo cuando el servidor está saturado (429/5xx)."""
+        """Reintenta cuando el servidor está saturado (429/5xx) y, pocas veces, cuando falla la conexión
+        (internet que se corta un momento, tiempo de espera agotado)."""
+        net_fails = 0
         for attempt in range(5):
             req = urllib.request.Request(url, json.dumps(body).encode(), headers, method="POST")
             try:
@@ -51,6 +56,30 @@ class AIBase(QThread):
                     time.sleep(3 * (attempt + 1))
                     continue
                 raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                net_fails += 1
+                if net_fails <= 2 and attempt < 4:
+                    time.sleep(3 * net_fails)
+                    continue
+                raise ConnectionError(T("No se pudo conectar con la IA (%s). Revisa la conexión a internet y "
+                                        "vuelve a intentarlo.").replace("%s", str(getattr(e, "reason", e)))) from e
+
+    @staticmethod
+    def gemini_text(data):
+        """Texto de la respuesta de Gemini. Si Gemini la bloqueó (filtros de seguridad, etc.) no trae «candidates»
+        o trae un finishReason como SAFETY: se avisa con un mensaje claro en vez de un error raro («'candidates'»)."""
+        cands = data.get("candidates") or []
+        reason = ((data.get("promptFeedback") or {}).get("blockReason") or "")
+        if cands:
+            c0 = cands[0] or {}
+            parts = (c0.get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+            if text.strip():
+                return text
+            reason = c0.get("finishReason") or reason
+        reason = str(reason or "sin respuesta")
+        raise RuntimeError(T("Gemini no dio una respuesta (motivo: %s). A veces la bloquea por sus filtros de "
+                             "seguridad: prueba otra vez, cambia un poco el texto o usa otro modelo.").replace("%s", reason))
 
     def ask(self, prompt):
         return self.chat([{"role": "user", "content": prompt}])
@@ -80,7 +109,7 @@ class AIBase(QThread):
         if self.provider == "Claude":
             return "".join(b.get("text", "") for b in data["content"])
         if self.provider == "Gemini":
-            return "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+            return self.gemini_text(data)
         return data["choices"][0]["message"]["content"]
 
     def error_text(self, e):
@@ -179,50 +208,69 @@ class UpdateDownloadWorker(QThread):
     progress = pyqtSignal(int, int)
     done = pyqtSignal(str)
     failed = pyqtSignal(str)
+    canceled = pyqtSignal()   # la usuaria pulsó «Cancelar»: no es un error (y se borra lo que se bajó a medias)
 
     def __init__(self, url, dest, digest=""):
         super().__init__()
         self.url, self.dest, self.digest = url, dest, digest or ""
 
+    def _drop_partial(self):
+        try:
+            os.remove(self.dest)
+        except OSError:
+            pass
+
     def run(self):
         try:
-            req = urllib.request.Request(self.url, headers={"User-Agent": f"MusicManager/{APP_VERSION}"})
-            with urllib.request.urlopen(req, timeout=30) as r, open(self.dest, "wb") as fh:
-                total, got = int(r.headers.get("Content-Length") or 0), 0
-                while True:
-                    if self.isInterruptionRequested():
-                        self.failed.emit("Cancelado")
-                        return
-                    chunk = r.read(1 << 16)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    got += len(chunk)
-                    self.progress.emit(got, total)
-            # antes de instalar: que la descarga esté completa y sea exactamente la que publicó GitHub
-            import hashlib, zipfile
-            if total and got != total:
-                raise OSError("la descarga quedó incompleta")
-            if self.digest.startswith("sha256:"):
-                h = hashlib.sha256()
-                with open(self.dest, "rb") as fh:
-                    for blk in iter(lambda: fh.read(1 << 20), b""):
-                        h.update(blk)
-                if h.hexdigest().lower() != self.digest[7:].lower():
-                    raise OSError("el archivo descargado no coincide con el publicado (huella sha256 distinta)")
-            if not self.dest.lower().endswith(".zip"):
-                with open(self.dest, "rb") as fh:   # el instalador: un .exe de Windows empieza por «MZ»
-                    if fh.read(2) != b"MZ":
-                        raise OSError("el instalador descargado no es válido")
-                self.done.emit(self.dest)
-                return
-            with zipfile.ZipFile(self.dest) as z:
-                bad = z.testzip()
-                if bad:
-                    raise OSError(f"el zip está dañado ({bad})")
-            self.done.emit(self.dest)
+            self._run()
         except Exception as e:
-            self.failed.emit(str(getattr(e, "reason", e)))
+            self._drop_partial()   # nada de archivos a medias en TEMP
+            if self.isInterruptionRequested():
+                self.canceled.emit()
+            else:
+                self.failed.emit(str(getattr(e, "reason", e)))
+
+    def _run(self):
+        req = urllib.request.Request(self.url, headers={"User-Agent": f"MusicManager/{APP_VERSION}"})
+        cancel = False
+        with urllib.request.urlopen(req, timeout=30) as r, open(self.dest, "wb") as fh:
+            total, got = int(r.headers.get("Content-Length") or 0), 0
+            while True:
+                if self.isInterruptionRequested():
+                    cancel = True
+                    break
+                chunk = r.read(1 << 16)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                got += len(chunk)
+                self.progress.emit(got, total)
+        if cancel:
+            self._drop_partial()
+            self.canceled.emit()
+            return
+        # antes de instalar: que la descarga esté completa y sea exactamente la que publicó GitHub
+        import hashlib, zipfile
+        if total and got != total:
+            raise OSError("la descarga quedó incompleta")
+        if self.digest.startswith("sha256:"):
+            h = hashlib.sha256()
+            with open(self.dest, "rb") as fh:
+                for blk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(blk)
+            if h.hexdigest().lower() != self.digest[7:].lower():
+                raise OSError("el archivo descargado no coincide con el publicado (huella sha256 distinta)")
+        if not self.dest.lower().endswith(".zip"):
+            with open(self.dest, "rb") as fh:   # el instalador: un .exe de Windows empieza por «MZ»
+                if fh.read(2) != b"MZ":
+                    raise OSError("el instalador descargado no es válido")
+            self.done.emit(self.dest)
+            return
+        with zipfile.ZipFile(self.dest) as z:
+            bad = z.testzip()
+            if bad:
+                raise OSError(f"el zip está dañado ({bad})")
+        self.done.emit(self.dest)
 
 
 class KeyWorker(QThread):
@@ -246,7 +294,7 @@ class CoverWorker(QThread):
     """Busca varias portadas candidatas en iTunes, Deezer y SoundCloud (gratis, sin clave) para cada álbum."""
     group_done = pyqtSignal(int, object)  # índice del grupo, lista de candidatos [{src,label,data,w,h}]
     finished_all = pyqtSignal()
-    UA = f"MusicManager/{APP_VERSION} (https://github.com/PandxMax/MusicManager)"
+    UA = APP_UA
 
     def __init__(self, groups, side):
         super().__init__()
@@ -414,7 +462,7 @@ class LrclibWorker(QThread):
     got = pyqtSignal(str, str)  # ruta, letra ("" si no hubo)
     finished_all = pyqtSignal()
     failed = pyqtSignal(str)
-    UA = "MusicManager/1.05 (https://github.com/PandxMax/MusicManager)"
+    UA = APP_UA
 
     def __init__(self, jobs, prefer_synced=True):
         super().__init__()
@@ -599,7 +647,7 @@ class MetaAIWorker(AIBase):
         return re.sub(r"[^0-9a-záéíóúñü]+", " ", t).strip()
 
     def _get(self, url):
-        req = urllib.request.Request(url, headers={"User-Agent": "MusicManager (https://github.com/PandxMax/MusicManager)"})
+        req = urllib.request.Request(url, headers={"User-Agent": APP_UA})
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read().decode("utf-8"))
 
@@ -723,6 +771,8 @@ class MetaAIWorker(AIBase):
                     ai[k] = str(v).strip()
         except urllib.error.HTTPError as e:
             err = self.error_text(e)
+        except (RuntimeError, ConnectionError) as e:   # Gemini bloqueó la respuesta / sin conexión: ya es un mensaje claro
+            err = str(e)
         except Exception as e:
             err = f"No pude leer la respuesta de la IA: {e}"
         # lo comprobado en el catálogo manda en los datos objetivos; la IA completa el resto

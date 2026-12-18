@@ -33,7 +33,8 @@ def nice_table(tb):
     tb.verticalHeader().setDefaultSectionSize(34)
 from i18n import tr as T
 
-UA = "MusicManager/2.68 ( https://github.com/PandxMax/MusicManager )"
+from version import APP_VERSION
+UA = f"MusicManager/{APP_VERSION} ( https://github.com/PandxMax/MusicManager )"
 FP_URL = "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/chromaprint-fpcalc-1.5.1-windows-x86_64.zip"
 FP_SHA256 = "36b478e16aa69f757f376645db0d436073a42c0097b6bb2677109e7835b59bbc"
 MB_KEYS = {"musicbrainz_trackid", "musicbrainz_releasetrackid", "musicbrainz_albumid", "musicbrainz_releasegroupid",
@@ -412,8 +413,13 @@ class MBWorker(QThread):
             self.done.emit(self.task, None, str(e))
 
 
+def mb_quote(text):
+    """Texto para poner entre comillas en una búsqueda de MusicBrainz: dentro de "…" solo hay que escapar " y \\."""
+    return '"' + (text or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def mb_search(album, artist):
-    q = f'release:"{album}"' + (f' AND artist:"{artist}"' if artist else "")
+    q = "release:" + mb_quote(album) + (" AND artist:" + mb_quote(artist) if artist else "")
     d = http_json("https://musicbrainz.org/ws/2/release/?" + urllib.parse.urlencode({"query": q, "fmt": "json", "limit": 20})) or {}
     out = []
     for r in d.get("releases") or []:
@@ -455,6 +461,9 @@ class AlbumMatchDialog(QDialog):
         super().__init__(main)
         self.main, self.paths, self.tech_info = main, list(paths), tech_info
         self.release, self.worker = None, None
+        # pedidos a MusicBrainz: uno a la vez; si llega otro mientras tanto, se guarda el último y se lanza al terminar.
+        # Cada respuesta lleva su número: si ya se pidió algo más nuevo del mismo tipo, la vieja se descarta.
+        self._seq, self._latest, self._queue, self._alive = 0, {}, {}, set()
         self.setWindowTitle(T("Emparejar álbum con MusicBrainz"))
         self.resize(1080, 720)
         v = QVBoxLayout(self)
@@ -546,12 +555,39 @@ class AlbumMatchDialog(QDialog):
                 cnt[val] = cnt.get(val, 0) + 1
         return max(cnt, key=cnt.get) if cnt else ""
 
+    @staticmethod
+    def _chan(task):
+        # la portada va aparte: elegir otro lanzamiento no debe cancelar la portada de lo que ya se aplicó
+        return "cover" if task == "cover" else "mb"
+
     def run(self, task, fn, cb):
+        self._seq += 1
+        req = (self._seq, task, fn, cb)
+        self._latest[self._chan(task)] = self._seq
         if self.worker is not None and self.worker.isRunning():
+            self._queue[self._chan(task)] = req    # reemplaza al pedido en espera del mismo tipo
             return
-        self.worker = MBWorker(task, fn)
-        self.worker.done.connect(lambda t, r, e: cb(r, e))
-        self.worker.start()
+        self._launch(req)
+
+    def _launch(self, req):
+        seq, task, fn, cb = req
+        w = MBWorker(task, fn)
+        w.done.connect(lambda t, r, e, seq=seq, cb=cb: self._answer(seq, t, cb, r, e))
+        w.finished.connect(lambda w=w: self._next(w))
+        self._alive.add(w)   # referencia hasta que termine (evita que se destruya el hilo en marcha)
+        self.worker = w
+        w.start()
+
+    def _answer(self, seq, task, cb, res, err):
+        if self._latest.get(self._chan(task)) != seq:
+            return   # respuesta vieja: el usuario ya pidió otra cosa
+        cb(res, err)
+
+    def _next(self, w):
+        self._alive.discard(w)
+        if self.worker is w and self._queue:
+            key = next(iter(self._queue))
+            self._launch(self._queue.pop(key))
 
     def search(self):
         album, artist = self.q_album.text().strip(), self.q_artist.text().strip()
@@ -697,6 +733,8 @@ class AlbumMatchDialog(QDialog):
             self.status.setText(msg)
 
     def closeEvent(self, e):
+        # al cerrar, ya no hace falta buscar ni cargar lo que estaba en espera (la portada pedida sí se termina)
+        self._queue.pop("mb", None)
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait(5000)
         super().closeEvent(e)

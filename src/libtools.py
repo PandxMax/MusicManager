@@ -334,6 +334,20 @@ TARGETS = [("Normal: -14 LUFS (Spotify, YouTube)", -14), ("Suave: -16 LUFS (Appl
            ("Fuerte: -11 LUFS", -11)]
 
 
+_ALIVE = set()   # hilos de normalizar que siguen trabajando tras cerrar la ventana (para que no se destruyan)
+
+
+def _free_name(path):
+    """«Canción.mp3» ya existe → «Canción (2).mp3» (o el primer número libre)."""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists(f"{base} ({n}){ext}"):
+        n += 1
+    return f"{base} ({n}){ext}"
+
+
 class NormWorker(QThread):
     progress = pyqtSignal(int, int, str)
     finished_all = pyqtSignal(int, list)
@@ -422,7 +436,7 @@ class NormalizeDialog(QDialog):
                 != QMessageBox.StandardButton.Yes:
             return
         lufs = TARGETS[self.target.currentIndex()][1]
-        jobs = []
+        jobs, existing = [], 0
         for p in self.paths:
             ext = os.path.splitext(p)[1].lower()
             if ext not in fx.CODECS:
@@ -437,11 +451,26 @@ class NormalizeDialog(QDialog):
             else:
                 dst = os.path.join(os.path.dirname(p), T("Volumen normalizado"), os.path.basename(p))
                 tmp = os.path.join(os.path.dirname(p), f".mmnorm_tmp{ext}")
+                existing += os.path.exists(dst)
             cmd = fx.build_cmd(p, tmp, {"normalize": True, "lufs": lufs}, inf.get("sr") or 44100, inf.get("length") or 0)
             jobs.append((p, dst, cmd, tmp))
         if not jobs:
             self.status.setText(T("Ninguna de las canciones tiene un formato que se pueda normalizar."))
             return
+        if existing:   # ya hay copias de una normalización anterior: preguntar antes de reemplazarlas
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle(T("Normalizar volumen"))
+            box.setText(T(f"Ya hay {existing} copia(s) en la subcarpeta «Volumen normalizado» de una vez anterior. "
+                          "¿Qué hago con ellas?"))
+            b_rep = box.addButton(T("Reemplazarlas"), QMessageBox.ButtonRole.AcceptRole)
+            b_new = box.addButton(T("Guardar con otro nombre"), QMessageBox.ButtonRole.ActionRole)
+            box.addButton(T("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() not in (b_rep, b_new):
+                return
+            if box.clickedButton() is b_new:
+                jobs = [(src, _free_name(dst), cmd, tmp) for src, dst, cmd, tmp in jobs]
         if replace:
             self.main.release_if([j[0] for j in jobs])
         self.go.setEnabled(False)
@@ -467,9 +496,14 @@ class NormalizeDialog(QDialog):
         self.main.reload_all()
 
     def closeEvent(self, e):
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.requestInterruption()
-            self.worker.wait(60000)
+        w = self.worker
+        if w is not None and w.isRunning():
+            # pide parar tras la canción en curso, sin congelar la ventana: el hilo termina solo esa canción
+            # (el archivo nunca queda a medias: se escribe en un temporal y se cambia al final)
+            w.requestInterruption()
+            if not w.wait(300):
+                _ALIVE.add(w)
+                w.finished.connect(lambda w=w: _ALIVE.discard(w))
         super().closeEvent(e)
 
 

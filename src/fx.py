@@ -234,6 +234,17 @@ class Row:
         self.s.setValue(int(round(v * self.scale)))
 
 
+_ALIVE = set()   # trabajos de ffmpeg que siguen terminando tras cerrar la ventana
+
+
+def _remove_quiet(path):
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 class FxDialog(QDialog):
     """Ajustes de la canción. on_saved(path, reemplazado) se llama al terminar de guardar."""
     def __init__(self, path, parent=None, offset=0.0, release=None, on_saved=None):
@@ -243,6 +254,10 @@ class FxDialog(QDialog):
         self.resize(640, 560)
         self.worker = self.tmp = self.cur_dst = None
         self.pplayer = None
+        self._paused_main = False   # se pausó el reproductor principal para oír la muestra (se reanuda al cerrar)
+        self._cleaned = False
+        # al cerrarla (✕, Esc o Cerrar) se borra de memoria: abrirla varias veces no va acumulando ventanas
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         try:
             inf = file_info(path)
             self.sr, self.dur = inf.get("sr") or 44100, float(inf.get("length") or 0.0)
@@ -437,6 +452,9 @@ class FxDialog(QDialog):
             self.paudio.setVolume(0.8)
             self.pplayer.playbackStateChanged.connect(
                 lambda st: self.btn_pstop.setEnabled(st == QMediaPlayer.PlaybackState.PlayingState))
+        mp = self._main_player()
+        if mp is not None and mp.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._paused_main = True
         if self.release:
             self.release(None)   # pausa el reproductor principal para no mezclar sonidos
         self.pplayer.setSource(QUrl.fromLocalFile(wav))
@@ -519,9 +537,43 @@ class FxDialog(QDialog):
         if msg != "cancelado":
             self.status.setText(T("No se pudo aplicar: " + msg))
 
-    def closeEvent(self, e):
+    def _main_player(self):
+        return getattr(self.parent(), "player", None) if self.parent() is not None else None
+
+    def cleanup(self):
+        """Al cerrar la ventana, sea con ✕, con Esc o con un botón: para la muestra, borra su archivo temporal,
+        cancela lo que esté a medias y, si se había pausado la música para oír la muestra, la reanuda."""
+        if self._cleaned:
+            return
+        self._cleaned = True
         if self.busy():
             self.worker.cancel()
-            self.worker.wait(3000)
+            # la ventana se borra al cerrarse y ya no llegará a on_fail: el resto a medias del guardado cancelado
+            # (canción nueva incompleta o .mmfx_tmp) se borra aquí, para no dejar un archivo roto en la carpeta
+            bad, self.cur_dst = self.cur_dst, None
+            if self.worker.wait(3000):
+                _remove_quiet(bad)
+            else:
+                w = self.worker
+                _ALIVE.add(w)   # aún no terminó: se guarda hasta que acabe (no se destruye en marcha)
+                tmp = self.tmp   # la muestra a medias tampoco se pudo borrar todavía
+                w.finished.connect(lambda w=w, bad=bad, tmp=tmp: (_ALIVE.discard(w), _remove_quiet(bad),
+                                                                 _remove_quiet(tmp)))
         self.stop_preview()
+        if self._paused_main:
+            self._paused_main = False
+            mp = self._main_player()
+            try:
+                if mp is not None and not mp.source().isEmpty() \
+                        and mp.playbackState() == QMediaPlayer.PlaybackState.PausedState:
+                    mp.play()
+            except RuntimeError:
+                pass
+
+    def done(self, r):   # Esc y los botones pasan por aquí (Esc no pasaba por closeEvent)
+        self.cleanup()
+        super().done(r)
+
+    def closeEvent(self, e):
+        self.cleanup()
         super().closeEvent(e)

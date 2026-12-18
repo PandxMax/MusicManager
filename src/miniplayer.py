@@ -6,11 +6,11 @@ import os
 import re
 import html
 import random
-from PyQt6.QtCore import Qt, QRectF, QPointF, QRect, QPoint, QTimer, QSize, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QRectF, QPointF, QRect, QPoint, QTimer, QSize, QThread, pyqtSignal, QEvent
 from PyQt6.QtGui import (QPainter, QPixmap, QImage, QColor, QLinearGradient, QRadialGradient, QBrush, QPainterPath,
                          QCursor, QGuiApplication, QFont, QFontMetrics)
 from PyQt6.QtWidgets import (QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QTextBrowser, QListWidget,
-                             QListWidgetItem, QFrame, QMenu, QSizePolicy, QLineEdit, QStyledItemDelegate, QStyle, QSlider)
+                             QListWidgetItem, QFrame, QMenu, QSizePolicy, QLineEdit, QStyledItemDelegate, QStyle, QSlider, QApplication)
 import icons
 from i18n import tr as T
 
@@ -507,6 +507,21 @@ def _hidden_dir(dp, name):
         return True
 
 
+def app_closing(main, mark=False):
+    """¿Se está cerrando el programa? (marca main._closing y la propiedad «closing» de la aplicación).
+    mark=True: marcarlo."""
+    app = QApplication.instance()
+    if mark:
+        try:
+            main._closing = True
+        except Exception:
+            pass
+        if app is not None:
+            app.setProperty("closing", True)
+        return True
+    return bool(getattr(main, "_closing", False) or (app is not None and app.property("closing")))
+
+
 class LibraryWorker(QThread):
     """Recorre las carpetas del árbol (todas sus subcarpetas) y lee las etiquetas que falten, en segundo plano."""
     listed = pyqtSignal(object)            # estructura: carpetas, subcarpetas, canciones
@@ -665,6 +680,7 @@ class NowStrip(QWidget):
         h.setContentsMargins(58, 0, 8, 0)
         h.setSpacing(4)
         self.lbl = QLabel("")
+        self.lbl.setProperty("no_i18n", True)   # título y artista de la canción: no se traducen
         self.lbl.setStyleSheet("QLabel { color: white; font-size: 12px; background: transparent; }")
         self.lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -755,6 +771,7 @@ class LibraryPage(QWidget):
         self.b_back.setToolTip(T("Atrás"))
         self.b_back.clicked.connect(self.go_back)
         self.h_title = QLabel(T("Biblioteca"))
+        self.h_title.setProperty("no_i18n", True)   # a veces muestra el nombre de una carpeta (los textos fijos ya van con T)
         self.h_title.setStyleSheet("QLabel { color: white; font-size: 18px; font-weight: 800; background: transparent; }")
         self.h_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.b_queue = IconBtn("queue", 32, pad=0.25)
@@ -927,7 +944,9 @@ class LibraryPage(QWidget):
                     break
         self.loaded, self.read_pct, self.scanning = False, 0, True
         known = dict(getattr(self.main, "tags_cache", {}) or {})
-        w = LibraryWorker([p for _l, p in self.roots], known, dict(self.tags), self.mini.read_fn, self.mini.exts)
+        # «Volver a leer» (force): se leen otra vez todas las etiquetas, sin reutilizar las de antes
+        prev = {} if force else dict(self.tags)
+        w = LibraryWorker([p for _l, p in self.roots], known, prev, self.mini.read_fn, self.mini.exts)
         w.listed.connect(lambda st, w=w: self.on_listed(w, st))
         w.progress.connect(lambda n, t, w=w: self.on_progress(w, n, t))
         w.done.connect(lambda tg, w=w: self.on_done(w, tg))
@@ -937,6 +956,20 @@ class LibraryPage(QWidget):
         self.worker = w
         w.start()
         self.render()
+
+    def forget_tags(self, paths):
+        """Olvida lo leído de estas canciones (se guardaron etiquetas nuevas): se muestran con lo que sabe el
+        editor y la próxima vez que se abra la biblioteca se vuelven a leer del archivo."""
+        n = 0
+        for p in paths or ():
+            if self.tags.pop(p, None) is not None:
+                n += 1
+            self.pix.pop(p, None)   # la portada también pudo cambiar
+        if n and self.isVisible():
+            self.render(keep=True)
+        else:
+            self.list.viewport().update()
+            self.strip.update_now()
 
     def _worker_done(self, w):
         self._workers.discard(w)
@@ -1246,6 +1279,7 @@ class CompactPlayer(QWidget):
         self.b_play = IconBtn("play", 62, "white", 0.27, parent=self)
         self.b_next = IconBtn("next", 38, "glass", 0.28, parent=self)
         self.name = QLabel("", self)   # título · artista, en la franja de abajo
+        self.name.setProperty("no_i18n", True)
         self.name.setStyleSheet("QLabel { color: white; font-size: 12px; background: transparent; }")
         self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.b_prev.setToolTip(T("Anterior"))
@@ -1576,6 +1610,9 @@ class CompactPlayer(QWidget):
         self.mini.show_menu(e.globalPos())
 
     def closeEvent(self, e):
+        if app_closing(self.main):
+            e.accept()
+            return
         e.ignore()
         self.main.exit_mini()
 
@@ -1788,6 +1825,7 @@ class MiniPlayer(QWidget):
         self.sub.setStyleSheet("QLabel { color: rgba(255,255,255,205); font-size: 14px; background: transparent; }")
         for l in (self.title, self.sub):
             l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            l.setProperty("no_i18n", True)   # título y artista de la canción: no se traducen
             l.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         v.addWidget(self.title)
         v.addSpacing(2)
@@ -1879,6 +1917,7 @@ class MiniPlayer(QWidget):
                                   "letter-spacing: 1px; background: transparent; }")
         pv.addWidget(self.p_head)
         self.lyr = QTextBrowser()
+        self.lyr.setProperty("no_i18n", True)   # la letra de la canción
         self.lyr.setOpenLinks(False)
         self.lyr.setFrameShape(QFrame.Shape.NoFrame)
         self.lyr.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1896,6 +1935,10 @@ class MiniPlayer(QWidget):
 
         # «solo la portada»: ventanita pequeña que se puede agrandar (solo en la ventanita aparte)
         self.compact = _NoCompact() if self.embedded else CompactPlayer(self)
+        if not self.embedded:
+            # si se cierra el editor con el reproductor separado abierto, el reproductor también se cierra (antes
+            # quedaba vivo y al cerrarlo volvía a mostrar el editor a medio cerrar)
+            main.installEventFilter(self)
 
         self._save_pos = QTimer(self)
         self._save_pos.setSingleShot(True)
@@ -2645,7 +2688,29 @@ class MiniPlayer(QWidget):
         self.update_caption()
         super().showEvent(e)
 
+    def eventFilter(self, obj, ev):
+        if obj is self.main and ev.type() == QEvent.Type.Close:
+            QTimer.singleShot(0, self._after_main_close)   # aún no se sabe si el cierre se acepta: se mira después
+        return False
+
+    def _after_main_close(self):
+        m = self.main
+        try:
+            if m.isVisible():
+                return   # el cierre se canceló
+        except RuntimeError:
+            pass
+        if not self.in_use():
+            return
+        app_closing(m, True)
+        # cerrar (no solo esconder): así Qt ve que ya no queda ninguna ventana abierta y el programa termina
+        self.compact.close()
+        self.close()
+
     def closeEvent(self, e):   # Alt+F4 o cerrar desde la barra de tareas: vuelve al editor
+        if app_closing(self.main):
+            e.accept()
+            return
         e.ignore()
         self.main.exit_mini()
 

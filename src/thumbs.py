@@ -5,11 +5,13 @@
 - La clave incluye fecha y tamaño del archivo: si la canción cambia, se genera de nuevo.
 - Cada hora se borran las miniaturas que no se han usado en el último mes (para no ocupar espacio)."""
 import os, json, time, hashlib, threading, shutil
+from collections import deque
 from PyQt6.QtCore import QThread, pyqtSignal, Qt, QStandardPaths
 from PyQt6.QtGui import QImage
 
 MAX_AGE = 30 * 86400   # segundos sin usarse antes de borrarse (un mes: volver a una carpeta es instantáneo)
 VERSION = "1"           # cambia si cambia el formato de la caché
+TOUCH_AGE = 86400       # la marca de «usada» solo se renueva si tiene más de un día (no escribir en cada vistazo)
 
 
 def cache_dir():
@@ -48,6 +50,15 @@ def cleanup(max_age=MAX_AGE):
     return n
 
 
+def _touch(p):
+    """Marca el archivo de la caché como usado, pero solo si la marca tiene más de un día."""
+    try:
+        if time.time() - os.path.getmtime(p) > TOUCH_AGE:
+            os.utime(p, None)
+    except OSError:
+        pass
+
+
 def clear_all():
     d = cache_dir()
     shutil.rmtree(d, ignore_errors=True)
@@ -64,19 +75,19 @@ class ThumbWorker(QThread):
         self.side = side
         self.inspect_file, self.read_tags, self.find_folder_image = inspect_file, read_tags, find_folder_image
         self.lock = threading.Condition()
-        self.jobs, self.gen, self.stop_flag = [], 0, False
+        self.jobs, self.gen, self.stop_flag = deque(), 0, False
         self.dir = cache_dir()
 
     def request(self, gen, paths):
         """Sustituye el trabajo pendiente por estas canciones (las de la carpeta abierta)."""
         with self.lock:
-            self.gen, self.jobs = gen, list(paths)
+            self.gen, self.jobs = gen, deque(paths)
             self.lock.notify()
 
     def stop(self):
         with self.lock:
             self.stop_flag = True
-            self.jobs = []
+            self.jobs = deque()
             self.lock.notify()
         self.wait(3000)
 
@@ -94,8 +105,8 @@ class ThumbWorker(QThread):
                 img = QImage(png)
                 if img.isNull():
                     return None
-                os.utime(png, None)   # marca de «usada ahora» para la limpieza de cada hora
-            os.utime(js, None)
+                _touch(png)   # marca de «usada ahora» para la limpieza de cada hora
+            _touch(js)
             tags = dict(meta.get("tags") or {})
             if isinstance(meta.get("tech"), list) and len(meta["tech"]) == 2:
                 tags["_tech"] = meta["tech"]
@@ -116,8 +127,11 @@ class ThumbWorker(QThread):
 
     # ---------------------------------------------------------------- trabajo
     def build(self, path):
-        d = self.inspect_file(path)
+        """(imagen, tiene_letra, etiquetas, bien_leído). bien_leído=False si el archivo no se pudo leer
+        (ocupado, dañado…): entonces no se guarda en la caché, para volver a intentarlo la próxima vez."""
+        d = self.inspect_file(path) or {}
         tags = self.read_tags(path)
+        ok = not d.get("failed") and not getattr(tags, "read_failed", False)
         data = d.get("cover")
         if not data:
             fi = self.find_folder_image(os.path.dirname(path))
@@ -133,7 +147,9 @@ class ThumbWorker(QThread):
             if not im.isNull():
                 img = im.scaled(self.side, self.side, Qt.AspectRatioMode.KeepAspectRatio,
                                 Qt.TransformationMode.SmoothTransformation)
-        return img, bool((d.get("lyrics") or "").strip()), tags
+        if not ok:
+            tags = {}   # no se reparten etiquetas vacías como si fueran las de verdad
+        return img, bool((d.get("lyrics") or "").strip()), tags, ok
 
     def run(self):
         self.setPriority(QThread.Priority.LowPriority)
@@ -143,13 +159,13 @@ class ThumbWorker(QThread):
                     self.lock.wait()
                 if self.stop_flag:
                     return
-                gen, path = self.gen, self.jobs.pop(0)
+                gen, path = self.gen, self.jobs.popleft()
             try:
                 k = key_of(path)
                 got = self.load_cached(k) if k else None
-                fresh = got is None
+                fresh, ok = got is None, True
                 if fresh:
-                    got = self.build(path)
+                    *got, ok = self.build(path)
                 img, lyrics, tags = got
                 tags = dict(tags or {})
                 if self.tech_fn is not None and "_tech" not in tags:
@@ -158,7 +174,7 @@ class ThumbWorker(QThread):
                         fresh = True
                     except Exception:
                         pass
-                if fresh and k:
+                if fresh and k and ok:
                     self.save_cached(k, img, lyrics, tags)
                 self.ready.emit(gen, path, img, lyrics, tags)
             except Exception:

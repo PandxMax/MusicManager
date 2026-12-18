@@ -51,7 +51,10 @@ class CropView(QWidget):
     # ---- conversión imagen <-> pantalla
     def geo(self):
         w, h = self.img.width(), self.img.height()
+        if w <= 0 or h <= 0:   # imagen vacía o que no se pudo leer: nada que dibujar (y sin dividir por cero)
+            return 1.0, 0.0, 0.0
         k = min((self.width() - 16) / w, (self.height() - 16) / h)
+        k = k if k > 0 else 0.01   # ventana diminuta: que no quede en 0 (se divide por k al arrastrar)
         ox, oy = (self.width() - w * k) / 2, (self.height() - h * k) / 2
         return k, ox, oy
 
@@ -244,7 +247,11 @@ class CropDialog(QDialog):
 
     def do_ok(self):
         x, y, s = self.view.sel
-        self.result_bytes = crop_square(self.img, x, y, s, self.side())
+        if self.img.isNull() or s <= 0:   # imagen que no se pudo leer: no se pone nada
+            self.result_bytes = None
+            self.reject()
+            return
+        self.result_bytes = crop_square(self.img, x, y, s, self.side()) or None
         self.apply_all = self.all_chk.isVisible() and self.all_chk.isChecked()
         self.accept()
 

@@ -5,9 +5,12 @@ on:
   push:
     branches: [main]
     paths: ['**.py', 'requirements.txt', 'assets/**', 'installer/**', '.github/workflows/crear-exe.yml', '.github/slim_build.py', '!.github/capturas.py']
+# Nunca se cancela una compilación a medias (antes, un push nuevo podía cortar el paso de publicar entre «borrar» y
+# «crear» la release y dejar el programa sin versión para actualizarse). Si llegan varios pushes, espera a que
+# termine el que está en marcha y luego hace solo el último.
 concurrency:
   group: crear-exe
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
@@ -67,11 +70,98 @@ jobs:
           Start-Sleep 3
           if (Test-Path "$dir\MusicManager.exe") { throw "el desinstalador no quitó el programa" }
           "instalar / abrir / desinstalar: OK"
+      - name: Probar ACTUALIZAR sobre una instalación anterior (como lo hace el programa)
+        shell: pwsh
+        run: |
+          $V = (Select-String -Path src/version.py -Pattern '^APP_VERSION = "(.*)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          # 1) una «versión anterior» de mentira: mismo programa con un archivo viejo de más en _internal y otro .exe
+          Remove-Item dist_viejo -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item dist/MusicManager dist_viejo -Recurse
+          Set-Content dist_viejo/_internal/resto_viejo.txt "de la version anterior"
+          Copy-Item "$env:WINDIR\System32\where.exe" dist_viejo/MusicManager.exe -Force
+          & $iscc /Qp "/DMyVersion=0.0.1" "/DMySource=..\dist_viejo" "/DMyCompression=zip/1" "/FMusicManager-Setup-viejo" installer\MusicManager.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC (versión vieja) falló" }
+          $p0 = Start-Process dist\MusicManager-Setup-viejo.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/MERGETASKS=!desktopicon','/NOLAUNCH' -Wait -PassThru
+          if ($p0.ExitCode -ne 0) { throw "el instalador de la versión vieja terminó con código $($p0.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\Music Manager"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7C1A-3F5D-4C8B-9B2E-7A1D4E5F9C21}_is1'
+          if ((Get-ItemProperty $key).DisplayVersion -ne "0.0.1") { throw "no se instaló la versión vieja" }
+          if (-not (Test-Path "$dir\_internal\resto_viejo.txt")) { throw "falta el archivo de la versión vieja" }
+          # 2) actualizar con el instalador nuevo y los mismos parámetros que usa el programa (app_mixin.run_setup)
+          $log = "$env:TEMP\mm_setup_ci.log"
+          $p1 = Start-Process dist\MusicManager-Setup.exe -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/CURRENTUSER','/LANG=es','/NOLAUNCH',"/LOG=`"$log`"" -Wait -PassThru
+          Get-Content $log -Tail 25
+          if ($p1.ExitCode -ne 0) { throw "el instalador nuevo (actualizar) terminó con código $($p1.ExitCode)" }
+          # 3) comprobar: versión nueva en Windows, .exe nuevo, sin restos viejos, y el programa funciona
+          $dv = (Get-ItemProperty $key).DisplayVersion
+          if ($dv -ne $V) { throw "tras actualizar, Windows dice versión $dv (se esperaba $V)" }
+          if ((Get-FileHash "$dir\MusicManager.exe").Hash -ne (Get-FileHash dist/MusicManager/MusicManager.exe).Hash) { throw "el .exe instalado no es el nuevo" }
+          if (Test-Path "$dir\_internal\resto_viejo.txt") { throw "quedó un resto de la versión vieja en _internal" }
+          if ((Test-Path "$dir\_internal.old") -or (Test-Path "$dir\MusicManager.exe.old")) { throw "quedó la copia de seguridad vieja" }
+          if (-not (Select-String -Path $log -Pattern "_internal anterior apartado" -Quiet)) { throw "el instalador no apartó la versión anterior" }
+          $env:MM_SELFTEST = "$PWD\selftest3.txt"
+          Start-Process -FilePath "$dir\MusicManager.exe" -Wait
+          Get-Content selftest3.txt
+          if (Select-String -Path selftest3.txt -Pattern "FALLA" -Quiet) { throw "el programa actualizado falla" }
+          Remove-Item Env:MM_SELFTEST
+          "actualizar sobre la versión anterior: OK"
+      - name: Probar actualizar con el programa abierto (informativo)
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Music Manager"
+          $p = Start-Process -FilePath "$dir\MusicManager.exe" -PassThru
+          Start-Sleep 12
+          $log = "$env:TEMP\mm_setup_ci2.log"
+          Start-Process dist\MusicManager-Setup.exe -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/CURRENTUSER','/LANG=es','/NOLAUNCH',"/LOG=`"$log`"" -Wait
+          Get-Content $log -Tail 25
+          if (-not $p.HasExited) { Stop-Process $p -Force; throw "el instalador no cerró el programa abierto" }
+          if (-not (Test-Path "$dir\_internal") -or -not (Test-Path "$dir\MusicManager.exe")) { throw "la instalación quedó incompleta" }
+          "actualizar con el programa abierto: OK"
+      - name: Desinstalar (tras la prueba de actualizar)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process MusicManager -ErrorAction SilentlyContinue | Stop-Process -Force
+          $dir = "$env:LOCALAPPDATA\Programs\Music Manager"
+          if (Test-Path "$dir\unins000.exe") { Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait }
+          Start-Sleep 3
+          if (Test-Path "$dir\MusicManager.exe") { throw "el desinstalador no quitó el programa actualizado" }
       - name: Publicar versión
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PYTHONIOENCODING: utf-8
         run: |
           V=$(grep -m1 '^APP_VERSION' src/version.py | sed 's/.*"\(.*\)".*/\1/')
-          gh release delete "v$V" --yes --cleanup-tag || true
-          gh release create "v$V" dist/MusicManager-Setup.exe MusicManager-Windows.zip --title "Music Manager $V" --notes "Versión $V. Para instalarlo: descarga MusicManager-Setup.exe y ábrelo. Si ya tienes el programa, ábrelo y usa Ayuda > Buscar actualizaciones."
+          # notas de la versión: lo que dice src/changelog.py para esta versión (si falla, un texto fijo)
+          if ! python -X utf8 - "$V" > notas.md <<'PY'
+          import ast, sys
+          v = sys.argv[1]
+          tree = ast.parse(open("src/changelog.py", encoding="utf-8").read())
+          cl = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                    and any(getattr(t, "id", "") == "CHANGELOG" for t in n.targets))
+          items = next(list(it) for ver, it in cl if str(ver) == v)
+          assert items
+          print(f"Novedades de la versión {v}:\n")
+          for it in items:
+              print("- " + " ".join(str(it).split()))
+          print("\nPara instalarlo: descarga MusicManager-Setup.exe y ábrelo. Si ya tienes el programa, "
+                "se avisa solo (o usa Ayuda > Buscar actualizaciones).")
+          PY
+          then
+            echo "Versión $V. Para instalarlo: descarga MusicManager-Setup.exe y ábrelo. Si ya tienes el programa, ábrelo y usa Ayuda > Buscar actualizaciones." > notas.md
+          fi
+          cat notas.md
+          if gh release view "v$V" > /dev/null 2>&1; then
+            # la versión ya estaba publicada (otro push con el mismo número): se reemplazan los archivos SIN borrar
+            # la release, así nunca hay un momento sin versión para actualizarse
+            gh release upload "v$V" dist/MusicManager-Setup.exe MusicManager-Windows.zip --clobber
+            gh release edit "v$V" --title "Music Manager $V" --notes-file notas.md
+            # la etiqueta pasa a este commit (la release sigue igual)
+            git tag -f "v$V" && git push -f origin "refs/tags/v$V" || echo "no se pudo mover la etiqueta v$V (no es grave)"
+          else
+            gh release create "v$V" dist/MusicManager-Setup.exe MusicManager-Windows.zip --title "Music Manager $V" --notes-file notas.md
+          fi

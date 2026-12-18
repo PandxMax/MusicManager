@@ -42,13 +42,22 @@ class PlayerMixin:
         """Botones del panel multimedia de Windows o teclas multimedia del teclado."""
         if self.player is None:
             return
+        # una tecla multimedia puede llegar a la vez por aquí y por los atajos de música del programa: si la misma
+        # acción acaba de hacerse (menos de 0,3 s), no se repite (antes saltaba dos canciones)
+        keys = getattr(self, "music_keys", None)
+        act = {"next": "hk_next", "prev": "hk_prev", "play": "hk_pause", "pause": "hk_pause"}.get(name)
+        if keys is not None and act is not None:
+            now = time.monotonic()
+            if now - keys.last_fire.get(act, 0) < 0.30:
+                return
+            keys.last_fire[act] = now
         st = self.player.playbackState()
         if name == "next":
             self.step_play(1)
         elif name == "prev":
             self.step_play(-1)
         elif name == "stop":
-            self.player.stop()
+            self.stop_play()
         elif (name == "play") != (st == QMediaPlayer.PlaybackState.PlayingState):
             self.toggle_play()
 
@@ -88,10 +97,12 @@ class PlayerMixin:
         self.now_cover.setFixedSize(52, 52)
         self.now_cover.setScaledContents(True)
         self.now_cover.setPixmap(self.default_icon.pixmap(52, 52))
-        self.now_lbl = QLabel("Doble clic en una canción para reproducirla")
+        self.now_lbl = QLabel(T("Doble clic en una canción para reproducirla"))
         self.now_lbl.setObjectName("nowtitle")
         self.now_sub = QLabel("")
         self.now_sub.setObjectName("hint")
+        for w_ in (self.now_lbl, self.now_sub):   # títulos y artistas: la traducción automática no los toca
+            w_.setProperty("no_i18n", True)
         info = QVBoxLayout()
         info.setSpacing(1)
         info.addWidget(self.now_lbl)
@@ -191,7 +202,7 @@ class PlayerMixin:
             self.vol.valueChanged.connect(self.on_vol)
             self.btn_mute.clicked.connect(self.toggle_mute)
         else:
-            self.set_now("Sin reproductor integrado", "El doble clic abrirá tu reproductor predeterminado")
+            self.set_now(T("Sin reproductor integrado"), T("El doble clic abrirá tu reproductor predeterminado"))
             for w in (self.btn_prev, self.btn_play, self.btn_stop, self.btn_next, self.btn_list, self.seek, self.vol, self.btn_fx):
                 w.setEnabled(False)
         return bar
@@ -243,7 +254,10 @@ class PlayerMixin:
         if not path:
             return
         self.pl_active = False   # reproducir desde la carpeta: sigue el orden de la carpeta
-        self.mini_seq = None
+        # se guarda el orden de ESTA carpeta: si luego abres otra, «siguiente» y «anterior» siguen en esta
+        self.mini_seq = self.list_seq()
+        if user:
+            self._err_run = 0
         self.play_file(path)
         if user:
             self.expand_player()
@@ -317,9 +331,17 @@ class PlayerMixin:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
             return
         self.keep_list_scroll()
+        self._held_file = None
+        self._pending_seek = None
+        self._play_token = getattr(self, "_play_token", 0) + 1
         self.playing_path = path
         self.player.setSource(QUrl.fromLocalFile(path))
         self.player.play()
+        self.refresh_now(path)
+        self.start_viz(path)
+
+    def refresh_now(self, path):
+        """Pone en todos los reproductores (barra, panel grande, ventanita, Windows) el título y la portada de path."""
         if getattr(self, "mobile", None) is not None and self.mobile.isVisible():
             self.mobile.track_changed(path)
         if getattr(self, "mini", None) is not None and self.mini.in_use():
@@ -337,15 +359,21 @@ class PlayerMixin:
             self.now_cover.setPixmap(self.default_icon.pixmap(52, 52))
             self.disc.set_cover(None)
         self.apply_cover_colors(data)
-        self.start_viz(path)
-        self.pl_refresh()
+        self.pl_mark()
         self.mark_items()
 
     def toggle_play(self):
         if self.player is None:
             return
+        held = getattr(self, "_held_file", None)
+        if held:   # la canción está suelta un momento (guardando sus etiquetas): se recuerda para después
+            held["playing"] = not held["playing"]
+            held["loaded"] = True
+            return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
+        elif self.player.source().isEmpty() and self.playing_path and os.path.isfile(self.playing_path):
+            self.play_file(self.playing_path)   # se había soltado el archivo (ajustes, guardar): vuelve a la misma
         elif self.player.source().isEmpty():
             it = next((self.list.item(r) for r in range(self.list.count())
                        if self.list.item(r).data(KIND_ROLE) != "dir"), None)
@@ -355,6 +383,9 @@ class PlayerMixin:
             self.expand_player()
 
     def stop_play(self):
+        held = getattr(self, "_held_file", None)
+        if held:
+            held["playing"] = held["loaded"] = False
         if self.player is not None:
             self.player.stop()
             self.apply_cover_colors(None)
@@ -401,16 +432,43 @@ class PlayerMixin:
 
     # ------------------------------------------------- Visualizador
     def start_viz(self, path):
+        """El análisis para animar los cuadritos lee la canción entera: se espera un momento antes de empezarlo, así
+        al pasar canciones rápido (mantener AvPág, varios «siguiente») no se lanzan muchos a la vez."""
         self.viz.set_data(None, 25)
         if not hasattr(self, "_viz_workers"):
             self._viz_workers = set()
         for old in self._viz_workers:
             old.requestInterruption()
+        t = getattr(self, "_viz_delay", None)
+        if t is None:
+            t = self._viz_delay = QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(400)
+            t.timeout.connect(self._start_viz_now)
+        self._viz_path = path
+        t.start()
+
+    def _start_viz_now(self):
+        path = getattr(self, "_viz_path", None)
+        if not path or path != self.playing_path:
+            return
         w = VizWorker(path, VizBar.COLS)
         self._viz_workers.add(w)   # se conserva hasta que termine (evita destruir un hilo en marcha)
         w.ready.connect(self.viz_ready)
         w.finished.connect(lambda w=w: self._viz_workers.discard(w))
         w.start()
+
+    def stop_viz_workers(self, ms=1500):
+        """Al cerrar el programa: pide parar los análisis en marcha y espera un poco a que terminen."""
+        t = getattr(self, "_viz_delay", None)
+        if t is not None:
+            t.stop()
+        workers = list(getattr(self, "_viz_workers", ()))
+        for w in workers:
+            w.requestInterruption()
+        end = time.monotonic() + ms / 1000.0
+        for w in workers:
+            w.wait(max(1, int((end - time.monotonic()) * 1000)))
 
     def viz_ready(self, path, arr, fps):
         if path == self.playing_path:
@@ -471,7 +529,16 @@ class PlayerMixin:
             self._mini_was_max = self.isMaximized()
             self.hide()
 
+    def app_closing(self):
+        """True mientras se cierra el programa (no se debe volver a mostrar el editor ni nada)."""
+        app = QApplication.instance()
+        return bool(getattr(self, "_closing", False) or (app is not None and app.property("closing")))
+
     def exit_mini(self):
+        if self.app_closing():   # se está cerrando el programa: solo esconder el reproductor, sin reabrir el editor
+            if self.mini is not None:
+                self.mini.leave()
+            return
         was_detached = getattr(self, "mini_detached", False)
         self.mini_detached = False
         if self.mini is not None:
@@ -606,17 +673,40 @@ class PlayerMixin:
         self.pl_combo.blockSignals(False)
         self.pl_count.setText(f"{len(self.playlist)} canciones")
 
+    def pl_mark(self):
+        """Al cambiar de canción solo se mueve la marca ▶ de la cola (antes se rehacía la lista entera en cada
+        canción, aunque el panel estuviera cerrado). Si la cola cambió y el panel está cerrado, se rehace al abrirlo."""
+        lw = getattr(self, "pl_list", None)
+        if lw is None:
+            return
+        same = lw.count() == len(self.playlist) and all(
+            lw.item(i).data(PATH_ROLE) == p for i, p in enumerate(self.playlist))
+        if not same:
+            panel = getattr(self, "pl_panel", None)
+            if panel is not None and panel.isVisible():
+                self.pl_refresh()
+            return   # show_playlist la rehace al abrir el panel
+        lw.blockSignals(True)
+        for i, p in enumerate(self.playlist):
+            it = lw.item(i)
+            txt = self.pl_label(i, p)
+            if it.text() != txt:
+                it.setText(txt)
+            if txt.startswith("▶"):
+                lw.setCurrentItem(it)
+        lw.blockSignals(False)
+
     def pl_update_np(self):
         if getattr(self, "np_title", None) is None:
             return
         st = self.player.playbackState() if self.player is not None else None
         if not self.playing_path or st == QMediaPlayer.PlaybackState.StoppedState:
-            self.np_title.setText("Nada sonando")
-            self.np_sub.setText("Doble clic en una canción para reproducirla")
+            self.np_title.setText(T("Nada sonando"))
+            self.np_sub.setText(T("Doble clic en una canción para reproducirla"))
             self.np_cover.setPixmap(self.default_icon.pixmap(64, 64))
             return
         self.np_title.setText(self.now_lbl.toolTip() or self.now_lbl.text())
-        icon = "▶ Reproduciendo" if st == QMediaPlayer.PlaybackState.PlayingState else "⏸ En pausa"
+        icon = T("▶ Reproduciendo") if st == QMediaPlayer.PlaybackState.PlayingState else T("⏸ En pausa")
         self.np_sub.setText(f"{icon} · {self.now_sub.toolTip() or self.now_sub.text()}".strip(" ·"))
         pm = self.now_cover.pixmap()
         if pm is not None and not pm.isNull():
@@ -693,7 +783,8 @@ class PlayerMixin:
         self.np_cover.setFixedSize(64, 64)
         ch.addWidget(self.np_cover)
         col = QVBoxLayout()
-        self.np_title = QLabel("Nada sonando")
+        self.np_title = QLabel(T("Nada sonando"))
+        self.np_title.setProperty("no_i18n", True)   # muestra títulos de canciones
         self.np_title.setWordWrap(True)
         ft = self.np_title.font()
         ft.setBold(True)
@@ -701,6 +792,7 @@ class PlayerMixin:
         self.np_sub = QLabel("")
         self.np_sub.setObjectName("hint")
         self.np_sub.setWordWrap(True)
+        self.np_sub.setProperty("no_i18n", True)
         col.addWidget(self.np_title)
         col.addWidget(self.np_sub)
         col.addStretch(1)
@@ -791,15 +883,21 @@ class PlayerMixin:
             self.pl_fab.setIcon(icons.vicon("close", "white"))
             self.pl_fab.raise_()
 
+    def list_seq(self):
+        """Canciones de la carpeta que se está viendo, en su orden (sin las subcarpetas)."""
+        return [self.list.item(r).data(PATH_ROLE) for r in range(self.list.count())
+                if self.list.item(r).data(KIND_ROLE) != "dir"]
+
     def play_seq(self):
-        """Canciones que se van a recorrer: la lista de reproducción activa o las de la carpeta, en su orden."""
+        """Canciones que se van a recorrer: la lista de reproducción activa, o la lista desde la que empezó a sonar
+        (la carpeta donde hiciste doble clic o la biblioteca del reproductor), en su orden. Solo si no hay ninguna
+        guardada se usa la carpeta que se está viendo."""
         if self.pl_active and self.playlist:
             return list(self.playlist), True
         ms = getattr(self, "mini_seq", None)
-        if ms and self.playing_path in ms:   # se eligió desde la biblioteca del modo reproductor
+        if ms and self.playing_path in ms:
             return list(ms), True
-        return [self.list.item(r).data(PATH_ROLE) for r in range(self.list.count())
-                if self.list.item(r).data(KIND_ROLE) != "dir"], False
+        return self.list_seq(), False
 
     def set_player_style(self, style, first=False):
         """«classic» = solo la barra de abajo · «mobile» = solo el reproductor estilo celular del borde derecho."""
@@ -836,7 +934,7 @@ class PlayerMixin:
 
     def set_shuffle(self, on):
         self.shuffle = bool(on)
-        self._shuffle_hist = []
+        self._shuffle_hist, self._shuffle_fwd, self._shuffle_bag, self._shuffle_key = [], [], [], None
         self.cfg.setValue("shuffle", 1 if on else 0)
 
     def set_repeat(self, mode):
@@ -846,27 +944,25 @@ class PlayerMixin:
     def step_play(self, d, auto=False):
         if self.player is None:
             return
+        if getattr(self, "_held_file", None):
+            return   # se están guardando cambios en la canción que suena: no abrir otra mientras tanto
+        # «Anterior» con la canción ya empezada (más de 3 s): vuelve a su principio, como en cualquier reproductor
+        if d < 0 and not auto and self.playing_path and not self.player.source().isEmpty() \
+                and self.player.playbackState() != QMediaPlayer.PlaybackState.StoppedState \
+                and self.player.position() > 3000:
+            self.player.setPosition(0)
+            return
         seq, from_pl = self.play_seq()
         if not seq:
             return
         cur = self.playing_path
-        nxt = None
+        self._last_dir = 1 if d > 0 else -1
         if self.shuffle and len(seq) > 1:
-            if d < 0 and self._shuffle_hist:
-                nxt = self._shuffle_hist.pop()
-            else:
-                import random
-                nxt = random.choice([p for p in seq if p != cur])
-                if cur:
-                    self._shuffle_hist = (self._shuffle_hist + [cur])[-200:]
+            nxt = self.shuffle_next(seq, cur, d)
         else:
-            idx = seq.index(cur) if cur in seq else (-1 if d > 0 else len(seq))
-            n = idx + d
-            if not 0 <= n < len(seq):
-                if self.repeat != "all":
-                    return
-                n %= len(seq)   # «repetir todas»: al final vuelve al principio
-            nxt = seq[n]
+            nxt = self.linear_next(seq, cur, d, allow_restart=from_pl and self.pl_active)
+        if nxt is None:
+            return
         if from_pl:
             self.play_file(nxt)
         else:
@@ -875,6 +971,67 @@ class PlayerMixin:
                 return
             it = self.list.item(r)
             self.play_item(it, user=False)   # sin desplazar la lista: te quedas donde estabas mirando
+
+    def linear_next(self, seq, cur, d, allow_restart=False):
+        """La siguiente (d=1) o anterior (d=-1) en orden, saltando archivos que ya no existen."""
+        if cur in seq:
+            idx = seq.index(cur)
+        elif cur and not allow_restart:
+            return None   # la canción que suena no está en esta lista: no saltar a la primera de otra carpeta
+        else:
+            idx = -1 if d > 0 else len(seq)
+        n = idx + d
+        for _ in range(len(seq)):
+            if not 0 <= n < len(seq):
+                if getattr(self, "repeat", "off") != "all":
+                    return None
+                n %= len(seq)   # «repetir todas»: al final vuelve al principio
+            if os.path.isfile(seq[n]):
+                return seq[n]
+            n += d   # ese archivo ya no está (borrado o movido): se pasa al siguiente
+        return None
+
+    def shuffle_next(self, seq, cur, d):
+        """Aleatorio sin repetir: se baraja la lista y se recorre entera antes de repetir ninguna. «Anterior» vuelve
+        por las que ya sonaron, y «siguiente» después de «anterior» rehace el mismo camino."""
+        import random
+        key = (len(seq), hash(tuple(seq)))
+        if getattr(self, "_shuffle_key", None) != key:   # otra lista: se empieza de cero
+            self._shuffle_key = key
+            self._shuffle_bag, self._shuffle_fwd, self._shuffle_hist = [], [], []
+        inseq = set(seq)
+        ok = lambda p: p in inseq and p != cur and os.path.isfile(p)
+        hist, fwd = self._shuffle_hist, self._shuffle_fwd
+        if d < 0:
+            while hist:
+                p = hist.pop()
+                if ok(p):
+                    if cur:
+                        fwd.append(cur)
+                    return p
+            return None
+        while fwd:
+            p = fwd.pop()
+            if ok(p):
+                if cur:
+                    hist.append(cur)
+                    del hist[:-500]
+                return p
+        bag = [p for p in self._shuffle_bag if p != cur]
+        for _ in range(2):
+            while bag:
+                p = bag.pop()
+                if ok(p):
+                    self._shuffle_bag = bag
+                    if cur:
+                        hist.append(cur)
+                        del hist[:-500]
+                    return p
+            # ya sonaron todas: se vuelve a barajar (la que acaba de sonar no se repite enseguida)
+            bag = [p for p in seq if p != cur]
+            random.shuffle(bag)
+        self._shuffle_bag = []
+        return None
 
     def on_vol(self, x):
         if self.player is None:
@@ -908,7 +1065,16 @@ class PlayerMixin:
         self.pl_update_np()
 
     def on_media_status(self, st):
-        if st == QMediaPlayer.MediaStatus.EndOfMedia:
+        S = QMediaPlayer.MediaStatus
+        if st in (S.LoadedMedia, S.BufferedMedia):
+            self._err_run = 0   # esta sí se pudo abrir
+            ps = getattr(self, "_pending_seek", None)
+            if ps is not None:   # volver al punto donde iba (tras guardar sus etiquetas)
+                self._pending_seek = None
+                self.player.setPosition(ps)
+        elif st == S.InvalidMedia:
+            self.skip_bad()
+        elif st == S.EndOfMedia:
             if getattr(self, "repeat", "off") == "one":
                 self.player.setPosition(0)
                 self.player.play()
@@ -925,4 +1091,112 @@ class PlayerMixin:
         self.time_lbl.setText(f"{fmt_ms(self.player.position())} / {fmt_ms(ms)}")
 
     def on_player_error(self, err, msg):
-        self.statusBar().showMessage(f"No se pudo reproducir: {msg}")
+        self.statusBar().showMessage(T("No se pudo reproducir: ") + str(msg))
+        self.skip_bad()
+
+    def skip_bad(self):
+        """La canción no se pudo abrir (borrada, movida, dañada): se pasa sola a la siguiente. Si fallan varias
+        seguidas (5) se para, para no quedarse dando vueltas."""
+        if self.player is None or not self.playing_path or getattr(self, "_held_file", None):
+            return
+        tok = getattr(self, "_play_token", 0)
+        if getattr(self, "_bad_token", None) == tok:
+            return   # el error y el «archivo no válido» llegan los dos: cuenta una vez
+        self._bad_token = tok
+        self._err_run = getattr(self, "_err_run", 0) + 1
+        if self._err_run > 5:
+            self._err_run = 0
+            self.statusBar().showMessage(T("Se detuvo la reproducción: varias canciones seguidas no se pudieron abrir."))
+            return
+        d = getattr(self, "_last_dir", 1) or 1
+        QTimer.singleShot(150, lambda: self.step_play(d, auto=True) if getattr(self, "_play_token", 0) == tok else None)
+
+    # ------------------------------------------------- Soltar la canción mientras se modifica su archivo
+    def pause_for_file(self, paths):
+        """Windows no deja modificar el archivo que suena. Si la canción que suena está en paths (o dentro de una
+        carpeta de paths), la suelta UN MOMENTO recordando dónde iba. Devuelve ese estado (o None si no hacía falta)
+        para dárselo luego a resume_after_file. playing_path no se borra: la canción sigue «puesta»."""
+        if self.player is None or not self.playing_path or getattr(self, "_held_file", None):
+            return None   # (si ya estaba suelta, quien la soltó primero es quien la reanuda)
+        pp = os.path.normcase(os.path.normpath(self.playing_path))
+        hit = False
+        for p in paths or ():
+            q = os.path.normcase(os.path.normpath(p))
+            if pp == q or pp.startswith(q.rstrip("\\/") + os.sep):
+                hit = True
+                break
+        if not hit:
+            return None
+        st = self.player.playbackState()
+        state = {"path": self.playing_path, "pos": int(self.player.position()),
+                 "playing": st == QMediaPlayer.PlaybackState.PlayingState,
+                 "loaded": st != QMediaPlayer.PlaybackState.StoppedState}
+        self._held_file = state
+        self._pending_seek = None
+        self.player.stop()
+        self.player.setSource(QUrl())
+        return state
+
+    def resume_after_file(self, state, mapping=None):
+        """Vuelve a poner la canción que soltó pause_for_file: con su nombre nuevo si se renombró (mapping =
+        {ruta vieja: ruta nueva}, también vale para carpetas), en el mismo punto, y sonando si estaba sonando.
+        Actualiza el título, el artista y la portada en todos los reproductores (por si cambiaron las etiquetas)."""
+        if not state or getattr(self, "_held_file", None) is not state:
+            return
+        self._held_file = None
+        old = state["path"]
+        path = self.renamed_path(old, mapping)
+        if self.playing_path not in (old, path):
+            return   # mientras tanto se eligió otra canción
+        if mapping:
+            ms = getattr(self, "mini_seq", None)
+            if ms:
+                self.mini_seq = [self.renamed_path(x, mapping) for x in ms]
+            for attr in ("_shuffle_hist", "_shuffle_fwd", "_shuffle_bag"):
+                lst = getattr(self, attr, None)
+                if lst:
+                    lst[:] = [self.renamed_path(x, mapping) for x in lst]
+        if not os.path.isfile(path):
+            path = old if os.path.isfile(old) else None
+        if path is None:   # el archivo ya no está: se queda parada
+            self.playing_path = None
+            self.mark_items()
+            return
+        self.playing_path = path
+        self._play_token = getattr(self, "_play_token", 0) + 1
+        if state["loaded"] or state["playing"]:
+            self.player.setSource(QUrl.fromLocalFile(path))
+            if state["pos"] > 0:
+                self._pending_seek = state["pos"]   # se aplica en cuanto el archivo está abierto
+                self.player.setPosition(state["pos"])
+            if state["playing"]:
+                self.player.play()
+            else:
+                self.player.pause()
+        self.refresh_now(path)
+
+    @staticmethod
+    def renamed_path(p, mapping):
+        if not mapping or not p:
+            return p
+        if p in mapping:
+            return mapping[p]
+        np_ = os.path.normcase(os.path.normpath(p))
+        for a, b in mapping.items():
+            na = os.path.normcase(os.path.normpath(a))
+            if np_ == na:
+                return b
+            if np_.startswith(na.rstrip("\\/") + os.sep):   # se renombró o movió la carpeta que la contiene
+                return os.path.join(b, os.path.normpath(p)[len(os.path.normpath(a)):].lstrip("\\/"))
+        return p
+
+    def lib_forget_tags(self, paths):
+        """Tras guardar etiquetas: las bibliotecas del reproductor (panel grande y ventana aparte) olvidan lo que
+        tenían leído de esas canciones y lo vuelven a leer (si no, seguían con los títulos viejos)."""
+        for lib in (getattr(getattr(self, "mini", None), "lib", None),
+                    getattr(getattr(getattr(self, "mobile", None), "inner", None), "lib", None)):
+            if lib is not None and hasattr(lib, "forget_tags"):
+                try:
+                    lib.forget_tags(paths)
+                except Exception:
+                    note_quiet()

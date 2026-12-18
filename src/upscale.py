@@ -173,7 +173,8 @@ class UpscaleDialog(QDialog):
         opts.addWidget(self.size)
         v.addLayout(opts)
         self.all_sel = QCheckBox(T(f"Usarla en las {len(self.paths)} canciones seleccionadas"))
-        self.all_sel.setChecked(True)
+        # marcada de entrada solo si todas son del mismo álbum (si no, lo normal es querer otra portada en cada una)
+        self.all_sel.setChecked(len(self.paths) > 1 and self.same_album())
         self.all_sel.setVisible(len(self.paths) > 1)
         v.addWidget(self.all_sel)
         self.bar = QProgressBar()
@@ -198,6 +199,27 @@ class UpscaleDialog(QDialog):
         v.addLayout(br)
         if not engine_exe():
             self.status.setText(T("La primera vez se descarga el motor de IA (unos 45 MB). Después funciona sin internet."))
+
+    def same_album(self):
+        """¿Todas las canciones son del mismo álbum? Solo con lo que ya está en memoria (no lee el disco); si no se
+        sabe, responde que no (la casilla queda desmarcada: lo más seguro)."""
+        albums = set()
+        try:
+            for p in self.paths:
+                ch = self.main.pending.get(p) or {}
+                if "album" in ch:
+                    a = ch["album"]
+                else:
+                    t = self.main.tags_cache.get(p)
+                    if t is None:
+                        return False
+                    a = t.get("album", "")
+                albums.add((a or "").strip().lower())
+                if len(albums) > 1:
+                    return False
+        except Exception:
+            return False
+        return len(albums) == 1 and "" not in albums
 
     def busy(self, on):
         self.go.setEnabled(not on)
@@ -253,6 +275,11 @@ class UpscaleDialog(QDialog):
             return
         data = img_bytes(self.result, "JPG", 95)
         targets = self.paths if self.all_sel.isChecked() else self.paths[:1]
+        # la ventana no es modal: mientras tanto alguna canción pudo moverse, renombrarse o borrarse
+        targets = [p for p in targets if os.path.isfile(p)]
+        if not targets:
+            self.status.setText(T("Las canciones ya no están en su sitio (¿se movieron o se borraron?). No se puso la portada."))
+            return
         self.main.apply_cover_bytes(targets, data)
         self.accept()
 

@@ -1,6 +1,15 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.69', [
+        'Revisión completa del programa: 6 agentes buscaron errores, otros 6 los comprobaron, 7 los arreglaron y 7 supervisores revisaron cada arreglo. Lo más importante va abajo.',
+        'Tus canciones más seguras: «Unir carpetas» y «Separar por artista» ya nunca sobrescriben una canción (antes «Beatles» y «The Beatles» con el mismo «01.mp3» podían pisarse) y no mezclan artistas con nombres en ruso, japonés o coreano; mover entre discos nunca deja copias a medias.',
+        'Editor: la búsqueda ya solo cambia las canciones que se ven seleccionadas; un campo «‹varios valores›» ya no se borra en todas por escribir y borrar una letra (para vaciarlo a propósito está el botón ✕); los cambios en naranja ya no se pierden al cambiar de canción; guardar la canción que suena ya no la corta.',
+        'Etiquetas: al guardar un MP3 ya no se pierden el año, el orden de artista/álbum, el ánimo ni el volumen (ReplayGain); cambiar la portada ya no borra la contraportada ni el librito; el comentario no toca los datos de iTunes; «Reparar» ya no convierte un ALAC (sin pérdida) en AAC.',
+        'Borrar en una memoria USB, tarjeta SD o disco de red avisa que será PARA SIEMPRE (ahí Windows no tiene papelera). «Canciones repetidas» ya no junta Parte 1/Parte 2, remixes o versiones en vivo distintas, y solo marca sola una copia si es de verdad la misma. Descargar de YouTube nunca reemplaza una canción que ya tenías.',
+        'Reproductor: AvPág, RePág y Pausa ya no se las quitan al navegador ni a Excel; fuera del programa solo controlan la música dentro de juegos a pantalla completa como League of Legends. Siguiente/Anterior siguen en la carpeta que sonaba, una canción que ya no existe se salta, y el aleatorio no repite hasta acabar.',
+        'Actualizaciones: el programa vuelve a buscar cada 6 horas mientras está abierto (antes solo al abrirlo; por eso podías quedarte en una versión vieja) y muestra un botón «⬆ Actualización disponible»; si una actualización no se completa, lo avisa al abrir y deja reintentar. Además, varios cierres de golpe arreglados (chat de IA, Rellenar etiquetas, Portada automática).',
+    ]),
     ('2.68', [
         '«Quitar paréntesis» → «Numeración al principio» ahora quita el número aunque el nombre empiece con una cifra: «09. 3BallMTY, Morenito de Fuego - Tu Carita» → «3BallMTY, Morenito de Fuego - Tu Carita», «09. 50 Cent - …» → «50 Cent - …». Sigue sin tocar títulos que son números de verdad («7 Rings», «9-1-1»).',
     ]),

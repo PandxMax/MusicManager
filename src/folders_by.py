@@ -1,7 +1,7 @@
 """Herramienta «Crear carpetas por…»: toma las canciones elegidas y las reparte en carpetas según sus etiquetas
 (intérprete, álbum, género, año, década…), con hasta tres niveles, vista previa y trabajo en segundo plano
 (sirve para lotes de miles de canciones)."""
-import os, re, shutil
+import os, re, shutil, stat
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QCheckBox,
                              QTreeWidget, QTreeWidgetItem, QProgressBar, QMessageBox, QFileDialog, QApplication,
@@ -28,9 +28,115 @@ MISSING = {"artist": "Artista desconocido", "artist_main": "Artista desconocido"
            "decade": "Sin año", "composer": "Sin compositor", "letter": "#", "format": "Otros"}
 
 
+# nombres que Windows no deja usar para un archivo o carpeta («CON», «AUX», «COM1»…, también con extensión)
+RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+
+
 def safe(t):
     t = "".join("_" if c in BAD or ord(c) < 32 else c for c in (t or "")).strip().rstrip(". ")
-    return t[:120]
+    t = t[:120].rstrip(". ")   # al cortar puede quedar un punto o espacio al final (Windows los quita)
+    head, dot, rest = t.partition(".")
+    if head.strip().upper() in RESERVED:   # «Con» → «Con_», «AUX.algo» → «AUX_.algo»
+        t = head + "_" + dot + rest
+    return t
+
+
+def free_path(dst, taken=None):
+    """dst si está libre (ni en el disco ni en «taken»); si no, «Nombre (2).ext», «Nombre (3).ext»…
+    taken: conjunto de claves path_key() de destinos ya reservados por otras canciones del mismo plan."""
+    base, ext = os.path.splitext(dst)
+    cand, n = dst, 2
+    while os.path.lexists(cand) or (taken is not None and path_key(cand) in taken):
+        cand = f"{base} ({n}){ext}"
+        n += 1
+    return cand
+
+
+def path_key(p):
+    """Clave para comparar rutas como lo hace Windows (sin distinguir mayúsculas)."""
+    return os.path.normcase(os.path.normpath(p)).casefold()
+
+
+def _copy_new(src, dst):
+    """Copia src a dst SOLO si dst no existe (lo crea en exclusiva: nunca pisa otro archivo). Conserva la fecha
+    como shutil.copy2. Si algo falla a medias, borra la copia (nunca un archivo que ya estaba ahí)."""
+    with open(src, "rb") as fi:
+        fo = open(dst, "xb")   # «x»: falla si ya existe → no se toca nada de nadie
+        try:
+            with fo:
+                shutil.copyfileobj(fi, fo, 1024 * 1024)
+            shutil.copystat(src, dst)
+        except BaseException:
+            _remove_quiet(dst)   # esta copia sí es nuestra (la acabamos de crear): fuera
+            raise
+
+
+def _remove_quiet(p):
+    """Borra un archivo que creamos nosotros; si es de solo lectura le quita esa marca antes. Nunca lanza error."""
+    try:
+        os.remove(p)
+    except OSError:
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def _copy_then_remove(src, cand):
+    """Otra unidad: copia exclusiva y luego borra la original. Si la original no se puede borrar (en uso…), se
+    borra la copia y se avisa con el error: no queda nada duplicado ni perdido."""
+    _copy_new(src, cand)
+    try:
+        os.remove(src)
+    except OSError:
+        _remove_quiet(cand)
+        raise
+
+
+def safe_move(src, dst, copy=False):
+    """Mueve (o copia) un archivo SIN sobrescribir nunca nada: si en el destino ya hay un archivo con ese nombre
+    (aunque haya aparecido después de la vista previa), usa «Nombre (2).ext». Devuelve la ruta final."""
+    if os.path.isdir(src) and not os.path.islink(src):
+        dst = free_path(dst)
+        os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+        shutil.move(src, dst)
+        return dst
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+    for _attempt in range(50):
+        cand = free_path(dst)
+        try:
+            if copy:
+                _copy_new(src, cand)
+                return cand
+            if os.name == "nt":
+                try:
+                    os.rename(src, cand)   # en Windows rename NUNCA reemplaza: falla si ya existe
+                    return cand
+                except FileExistsError:
+                    raise
+                except OSError as e:
+                    if getattr(e, "winerror", None) != 17:   # 17 = otra unidad: se copia y se borra
+                        raise
+            else:
+                try:
+                    os.link(src, cand)     # enlace: falla si ya existe (no pisa nada)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    pass                   # otra unidad o sistema sin enlaces: se copia y se borra (abajo)
+                else:
+                    try:
+                        os.remove(src)
+                    except OSError:
+                        os.remove(cand)    # no se pudo quitar la original: se quita el enlace nuevo y se avisa
+                        raise
+                    return cand
+            _copy_then_remove(src, cand)
+            return cand
+        except FileExistsError:
+            continue   # justo ahora apareció algo con ese nombre: se prueba el siguiente («(2)», «(3)»…)
+    raise FileExistsError(dst)
 
 
 _NAME_ARTIST = re.compile(r"^(?:\d{1,3}(?:[-.]\d{1,3})?\s*[.)\-–_]?\s+)?(.+?)\s+[-–]\s+.+$")
@@ -75,14 +181,16 @@ class MoveWorker(QThread):
             if self.stop:
                 break
             try:
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                (shutil.copy2 if self.copy else shutil.move)(src, dst)
+                # safe_move vuelve a mirar el destino justo ahora (la ventana no es modal: algo pudo aparecer
+                # después de la vista previa) y nunca sobrescribe: si hace falta usa «Nombre (2).mp3»
+                dst = safe_move(src, dst, self.copy)
                 ok += 1
                 moved.append((dst, src))
                 lrc = os.path.splitext(src)[0] + ".lrc"   # la letra .lrc acompaña a su canción
-                if os.path.exists(lrc):
+                if os.path.isfile(lrc):
                     try:
-                        (shutil.copy2 if self.copy else shutil.move)(lrc, os.path.splitext(dst)[0] + ".lrc")
+                        got = safe_move(lrc, os.path.splitext(dst)[0] + ".lrc", self.copy)
+                        moved.append((got, lrc))   # Ctrl+Z también devuelve la letra
                     except OSError:
                         pass
             except OSError as e:

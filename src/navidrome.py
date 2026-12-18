@@ -1,9 +1,10 @@
 """Herramienta Navidrome: conectar con tu servidor (API Subsonic), pedirle que vuelva a leer la biblioteca,
 revisar qué se verá mal allí y ver tus canciones más escuchadas y favoritas.
 
-La contraseña nunca se guarda: se guarda solo el «token» de la API Subsonic (md5 de contraseña + sal), en los
-ajustes locales del programa (no en el repositorio)."""
-import os, re, json, hashlib, secrets, urllib.request, urllib.parse, urllib.error
+La contraseña nunca se guarda: se guarda solo el «token» de la API Subsonic (md5 de contraseña + sal), cifrado
+con la protección de datos de Windows (secret.py) en los ajustes locales del programa (no en el repositorio)."""
+import os, re, json, hashlib, secrets, ipaddress, urllib.request, urllib.parse, urllib.error
+import secret
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit, QCheckBox, QTabWidget,
@@ -16,9 +17,48 @@ API_V = "1.16.1"
 
 
 # ------------------------------------------------------------------ API Subsonic
+SECRET_KEYS = ("navi_token", "navi_salt")
+
+
 def creds(cfg):
     return (str(cfg.value("navi_url", "") or "").strip().rstrip("/"), str(cfg.value("navi_user", "") or "").strip(),
-            str(cfg.value("navi_token", "") or ""), str(cfg.value("navi_salt", "") or ""))
+            secret.get(cfg, "navi_token"), secret.get(cfg, "navi_salt"))
+
+
+def migrate_secrets(cfg):
+    """Versiones anteriores guardaban el token y la sal sin cifrar: se vuelven a guardar cifrados.
+    (Llamar desde la ventana principal, no desde un hilo.)"""
+    for k in SECRET_KEYS:
+        raw = str(cfg.value(k, "") or "")
+        if raw and not raw.startswith(secret.PREFIX):
+            secret.put(cfg, k, raw)
+
+
+def is_local_host(host):
+    """¿La dirección es de tu propia red (casa) o de esta PC? Ahí usar http:// sin cifrar no es un problema."""
+    host = (host or "").strip("[]").lower()
+    if not host or host == "localhost" or "." not in host and ":" not in host:
+        return True    # «localhost» o un nombre corto de la red de casa («nas»)
+    if host.endswith((".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False   # un dominio de internet
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or (ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")))   # Tailscale / CGNAT
+
+
+def http_warning(url):
+    """Aviso suave si el servidor está fuera de tu red y se usa http:// (sin cifrar)."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return ""
+    if u.scheme.lower() != "http" or is_local_host(u.hostname):
+        return ""
+    return T("⚠ Tu servidor usa http:// (sin cifrar) y no está en tu red local: tu código de acceso viaja sin "
+             "protección por internet. Si puedes, usa una dirección https://.")
 
 
 def call(cfg, method, timeout=15, **params):
@@ -68,7 +108,10 @@ def start_scan(cfg):
 
 def scan_in_background(main):
     """Tras guardar cambios (si está activado): pide al servidor que vuelva a leer la biblioteca, sin esperar."""
-    if not int(main.cfg.value("navi_autoscan", 0) or 0) or not creds(main.cfg)[2]:
+    if not int(main.cfg.value("navi_autoscan", 0) or 0):
+        return
+    migrate_secrets(main.cfg)
+    if not creds(main.cfg)[2]:
         return
     w = ApiWorker(main.cfg, "scan", lambda: start_scan(main.cfg))
     w.done.connect(lambda _t, _r, err: main.statusBar().showMessage(
@@ -170,6 +213,7 @@ class NavidromeDialog(QDialog):
         self.folder, self.audio_ext = folder, audio_ext
         self.read_tags, self.inspect_file, self.folder_image = read_tags, inspect_file, folder_image
         self.workers = set()
+        migrate_secrets(self.cfg)
         self.setWindowTitle("Navidrome")
         self.resize(940, 660)
         v = QVBoxLayout(self)
@@ -242,7 +286,7 @@ class NavidromeDialog(QDialog):
             row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
-        self.conn_status = QLabel("")
+        self.conn_status = QLabel(http_warning(url) if token else "")
         self.conn_status.setWordWrap(True)
         v.addWidget(self.conn_status)
         v.addStretch(1)
@@ -261,8 +305,8 @@ class NavidromeDialog(QDialog):
         self.cfg.setValue("navi_user", user)
         if pw:   # solo se guarda el token (md5 de contraseña + sal), nunca la contraseña
             salt = secrets.token_hex(8)
-            self.cfg.setValue("navi_salt", salt)
-            self.cfg.setValue("navi_token", hashlib.md5((pw + salt).encode("utf-8")).hexdigest())
+            secret.put(self.cfg, "navi_salt", salt)
+            secret.put(self.cfg, "navi_token", hashlib.md5((pw + salt).encode("utf-8")).hexdigest())
             self.pass_le.clear()
             self.pass_le.setPlaceholderText(T("(ya guardada)"))
         self.conn_status.setText(T("Probando…"))
@@ -272,15 +316,17 @@ class NavidromeDialog(QDialog):
             st = call(self.cfg, "getScanStatus").get("scanStatus") or {}
             return r.get("serverVersion") or r.get("type") or "", st.get("count")
 
+        warn = http_warning(url)
+
         def shown(res, err):
             if err:
-                self.conn_status.setText("❌ " + err)
+                self.conn_status.setText("❌ " + err + ("\n" + warn if warn else ""))
                 return
             ver, count = res
             txt = "✅ " + T("Conectado") + (f" · Navidrome {ver}" if ver else "")
             if count is not None:
                 txt += " · " + T(f"{count} canciones en el servidor")
-            self.conn_status.setText(txt)
+            self.conn_status.setText(txt + ("\n" + warn if warn else ""))
         self.run_api("test", test, shown)
 
     def scan_now(self):

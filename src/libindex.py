@@ -11,6 +11,8 @@ import os, json, time, sqlite3, threading, atexit
 _lock = threading.RLock()
 _db = None
 _failed = False
+_retry_at = [0.0]        # índice ocupado (otra copia del programa…): no se reintenta antes de este momento
+_recreated = [0]         # veces que se rehízo por estar dañado en esta sesión (para no entrar en un bucle)
 _pending = {}            # clave -> fila por escribir (se escriben por tandas)
 _last_flush = [time.monotonic()]
 FLUSH_N, FLUSH_S = 150, 3.0
@@ -30,12 +32,43 @@ def db_path():
     return os.path.join(base, "biblioteca.db")
 
 
+def _is_corrupt(e):
+    """¿El error dice que el archivo del índice está dañado (y no solo ocupado o sin permiso)?"""
+    msg = str(e).lower()
+    if "malformed" in msg or "not a database" in msg or "encrypted" in msg or "corrupt" in msg:
+        return True
+    return isinstance(e, sqlite3.DatabaseError) and not isinstance(e, sqlite3.OperationalError)
+
+
+def _set_aside(p):
+    """Aparta el índice dañado (y sus archivos -wal/-shm) como «.danado» para empezar uno nuevo."""
+    for ext in ("", "-wal", "-shm"):
+        try:
+            if os.path.exists(p + ext):
+                os.replace(p + ext, p + ".danado" + ext)
+        except OSError:
+            try:
+                os.remove(p + ext)
+            except OSError:
+                pass
+
+
+def _close(c):
+    try:
+        c.close()
+    except Exception:
+        pass
+
+
 def _open():
     global _db, _failed
     if _db is not None or _failed:
         return _db
+    if time.monotonic() < _retry_at[0]:
+        return None
     p = db_path()
     for attempt in (0, 1):
+        c = None
         try:
             c = sqlite3.connect(p, check_same_thread=False, timeout=5)
             c.execute("PRAGMA journal_mode=WAL")
@@ -46,14 +79,36 @@ def _open():
             c.commit()
             _db = c
             return c
-        except sqlite3.Error:
-            # archivo dañado: se aparta y se empieza de nuevo
-            try:
-                os.replace(p, p + ".danado")
-            except OSError:
-                pass
+        except sqlite3.Error as e:
+            if c is not None:   # en Windows un archivo abierto no se puede renombrar: primero se cierra
+                _close(c)
+            if attempt == 0 and _is_corrupt(e):
+                _set_aside(p)   # archivo dañado: se aparta y se empieza de nuevo
+                continue
+            if not _is_corrupt(e):   # ocupado / sin permiso: se vuelve a probar en un minuto
+                _retry_at[0] = time.monotonic() + 60
+                return None
+            break
     _failed = True
     return None
+
+
+def _broken(e):
+    """Un error en una consulta. Si el índice está dañado («malformed»…), se cierra y se crea uno nuevo
+    la próxima vez (como mucho 3 veces por sesión; luego se sigue sin índice, leyendo los archivos)."""
+    global _db, _failed
+    if not _is_corrupt(e):
+        return
+    with _lock:
+        if _db is not None:
+            _close(_db)
+        _db = None
+        _pending.clear()
+        _recreated[0] += 1
+        if _recreated[0] > 3:
+            _failed = True
+            return
+        _set_aside(db_path())
 
 
 def key(path):
@@ -79,18 +134,22 @@ def _row(k):
     return list(got) if got else None
 
 
-def _moved_row(mt, sz):
-    """Una canción movida o renombrada conserva su fecha y su tamaño: se reaprovecha lo leído."""
+def _moved_row(mt, sz, k=None):
+    """Una canción movida o renombrada conserva su fecha y su tamaño: se reaprovecha lo leído. Solo si la ruta
+    de esa fila ya no existe (si sigue existiendo es OTRA canción que casualmente coincide: copias, etc.)."""
     if sz < MIN_MOVE_SIZE or not mt:
         return None
-    for r in _pending.values():
-        if r[1] == mt and r[2] == sz:
+    for r in list(_pending.values()):
+        if r[1] == mt and r[2] == sz and r[0] != k and not os.path.exists(r[0]):
             return r
     c = _open()
     if c is None:
         return None
-    got = c.execute("SELECT k, mt, sz, tags, tech, used FROM songs WHERE mt=? AND sz=? LIMIT 1", (mt, sz)).fetchone()
-    return list(got) if got else None
+    for got in c.execute("SELECT k, mt, sz, tags, tech, used FROM songs WHERE mt=? AND sz=? LIMIT 20",
+                         (mt, sz)).fetchall():
+        if got[0] != k and not os.path.exists(got[0]):
+            return list(got)
+    return None
 
 
 def _put(k, mt, sz, tags=None, tech=None):
@@ -118,7 +177,7 @@ def _lookup(path, field):
         try:
             r = _row(k)
             if r is None or r[1] != mt or r[2] != sz:
-                m = _moved_row(mt, sz)
+                m = _moved_row(mt, sz, k)
                 if m is not None and m[field]:
                     _pending[k] = [k, mt, sz, m[3], m[4], time.time()]
                     r = _pending[k]
@@ -128,7 +187,9 @@ def _lookup(path, field):
                     r[5] = time.time()
                     _pending[k] = r
                 return json.loads(r[field]), mt, sz
-        except (sqlite3.Error, ValueError, TypeError):
+        except sqlite3.Error as e:
+            _broken(e)
+        except (ValueError, TypeError):
             pass
     return None, mt, sz
 
@@ -143,8 +204,8 @@ def get_tags(path, read):
         with _lock:
             try:
                 _put(key(path), mt, sz, tags=v)
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as e:
+                _broken(e)
     return v
 
 
@@ -158,8 +219,8 @@ def get_tech(path, compute):
         with _lock:
             try:
                 _put(key(path), mt, sz, tech=v)
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as e:
+                _broken(e)
     return v
 
 
@@ -175,8 +236,8 @@ def forget(path):
             try:
                 c.execute("DELETE FROM songs WHERE k=?", (k,))
                 c.commit()
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as e:
+                _broken(e)
 
 
 def flush():
@@ -193,8 +254,8 @@ def flush():
         try:
             c.executemany("INSERT OR REPLACE INTO songs (k, mt, sz, tags, tech, used) VALUES (?,?,?,?,?,?)", rows)
             c.commit()
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as e:
+            _broken(e)
 
 
 def count():
@@ -205,7 +266,8 @@ def count():
             return 0
         try:
             return c.execute("SELECT COUNT(*) FROM songs").fetchone()[0]
-        except sqlite3.Error:
+        except sqlite3.Error as e:
+            _broken(e)
             return 0
 
 
@@ -220,7 +282,8 @@ def prune(max_age_days=365):
             n = c.execute("DELETE FROM songs WHERE used < ?", (time.time() - max_age_days * 86400,)).rowcount
             c.commit()
             return n
-        except sqlite3.Error:
+        except sqlite3.Error as e:
+            _broken(e)
             return 0
 
 
@@ -234,6 +297,7 @@ def clear():
             except sqlite3.Error:
                 pass
         _db, _failed = None, False
+        _retry_at[0], _recreated[0] = 0.0, 0
         p = db_path()
         for ext in ("", "-wal", "-shm"):
             try:

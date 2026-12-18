@@ -30,17 +30,30 @@ from mutagen.id3 import USLT, APIC, SYLT, COMM
 from mutagen.easyid3 import EasyID3
 
 
+def _comm_main(id3):
+    """Los COMM «normales» (sin descripción). Los que tienen descripción (iTunNORM, iTunSMPB, ID3v1 Comment…)
+    son datos de otros programas (volumen, huecos entre pistas): no se mezclan ni se borran."""
+    return [fr for fr in id3.getall("COMM") if not (fr.desc or "").strip("\x00")]
+
+
 def _comm_get(id3, key):
-    return [t for fr in id3.getall("COMM") for t in fr.text]
+    vals = [t for fr in _comm_main(id3) for t in fr.text]
+    if not vals:
+        raise KeyError(key)   # «no hay comentario» (así «"comment" in tags» es correcto)
+    return vals
 
 
 def _comm_set(id3, key, value):
-    id3.delall("COMM")
-    id3.add(COMM(encoding=1, lang="eng", desc="", text=list(value)))
+    old = _comm_main(id3)
+    lang = old[0].lang if old and old[0].lang else "eng"
+    for fr in old:
+        id3.pop(fr.HashKey, None)
+    id3.add(COMM(encoding=1, lang=lang, desc="", text=list(value)))
 
 
 def _comm_del(id3, key):
-    id3.delall("COMM")
+    for fr in _comm_main(id3):
+        id3.pop(fr.HashKey, None)
 
 
 EasyID3.RegisterKey("comment", _comm_get, _comm_set, _comm_del)   # el comentario de los MP3 (COMM)
@@ -111,8 +124,8 @@ def has_subdirs(path):
         return False
 
 
-@lru_cache(maxsize=128)
-def find_folder_image(d):
+@lru_cache(maxsize=256)
+def _folder_image(d, _mtime):
     try:
         names = {n.lower(): n for n in os.listdir(d)}
     except OSError:
@@ -124,14 +137,39 @@ def find_folder_image(d):
     return None
 
 
-# ------------------------------------------------------------------ Metadatos
-def read_tags(path):
-    """Etiquetas básicas. Se toman del índice de la biblioteca si la canción no cambió (mucho más rápido)."""
+def find_folder_image(d):
+    """cover.jpg / folder.jpg… de la carpeta. Se recuerda, pero la fecha de la carpeta va en la clave: si se añade,
+    borra o renombra una imagen (la fecha de la carpeta cambia), se vuelve a mirar sola."""
     try:
-        return dict(libindex.get_tags(path, read_tags_file))
+        mt = os.stat(d).st_mtime_ns
+    except OSError:
+        mt = 0
+    return _folder_image(d, mt)
+
+
+find_folder_image.cache_clear = _folder_image.cache_clear   # se sigue pudiendo vaciar a mano (F5, etc.)
+
+
+# ------------------------------------------------------------------ Metadatos
+class TagsReadFailed(dict):
+    """Etiquetas vacías porque el archivo no se pudo leer (ocupado, dañado…). Se comporta como un dict normal,
+    pero quien lo necesite puede saber que no son las etiquetas reales (p. ej. para no guardarlas en una caché)."""
+    read_failed = True
+
+
+def read_tags_ok(path):
+    """(etiquetas, True) si se pudieron leer; (etiquetas vacías, False) si el archivo no se pudo leer."""
+    try:
+        return dict(libindex.get_tags(path, read_tags_file)), True
     except Exception:   # no se pudo leer (archivo ocupado, dañado…): vacío y sin guardarlo en el índice
         note_quiet()
-        return {k: "" for k in EASY_KEYS}
+        return TagsReadFailed({k: "" for k in EASY_KEYS}), False
+
+
+def read_tags(path):
+    """Etiquetas básicas. Se toman del índice de la biblioteca si la canción no cambió (mucho más rápido).
+    Si el archivo no se pudo leer devuelve un TagsReadFailed (dict vacío con .read_failed = True)."""
+    return read_tags_ok(path)[0]
 
 
 def read_tags_file(path):
@@ -148,13 +186,68 @@ def read_tags_file(path):
     return tags
 
 
+# Marcos de ID3v2.4 que update_to_v23() borraría, pero que se conservan dentro de la etiqueta v2.3 (fuera de la
+# norma, como hacen iTunes, Mp3tag o foobar2000, y casi todos los reproductores los leen): orden de artista /
+# álbum / título, estado de ánimo, fechas extra, volumen (RVA2)… Así guardar no borra datos de la usuaria.
+# El año NO está aquí: TDRC se convierte a TYER (+ TDAT), que es lo que entienden v2.3 y el Explorador.
+# TMCL (músicos: «guitarra: Pepe») también se aparta: si no, update_to_v23 lo mezclaría con TIPL en IPLS y se
+# perdería qué instrumento tocaba cada uno.
+ID3_KEEP_V24 = ("TSOP", "TSOA", "TSOT", "TSST", "TMOO", "TDRL", "TDEN", "TDTG", "TPRO", "RVA2", "EQU2", "TMCL")
+
+
+def _tdrc_fits_v23(fr):
+    """¿La fecha de TDRC cabe entera en TYER/TDAT/TIME? (no cabe: año-mes sin día, segundos, varias fechas…)"""
+    if len(fr.text) != 1:
+        return False
+    d = fr.text[0]
+    if d.month and not d.day:
+        return False
+    if d.hour or d.minute or d.second:
+        return bool(d.month and d.day and d.hour and d.minute and not d.second)
+    return True
+
+
+def _id3_of(f):
+    """El objeto ID3 de verdad (en un EasyMP3, f.tags es un EasyID3 que lo envuelve)."""
+    t = getattr(f, "tags", None)
+    if isinstance(t, EasyID3):
+        return t._EasyID3__id3
+    return t
+
+
+def _save_id3_v23(f, id3):
+    """Guarda como ID3v2.3 correcto: el año pasa de TDRC a TYER/TDAT, la gente de TIPL a IPLS… y los marcos de
+    ID3_KEEP_V24 se apartan antes y se vuelven a poner. En memoria todo queda como estaba (v2.4)."""
+    backup = id3._copy()
+    try:
+        keep = []
+        for k in ID3_KEEP_V24:
+            keep += id3.getall(k)
+            id3.delall(k)   # se quitan ANTES: así update_to_v23 no los mezcla con otros (TMCL -> IPLS)
+        tdor = id3.getall("TDOR")   # fecha original completa (v2.3 solo guarda el año, en TORY)
+        # año-mes sin día, segundos…: TYER/TDAT no lo guardan; se deja también el TDRC para no perder nada
+        tdrc = [fr for fr in id3.getall("TDRC") if fr.text and not _tdrc_fits_v23(fr)]
+        id3.update_to_v23()
+        for fr in keep + tdrc:
+            id3.add(fr)
+        for fr in tdor:
+            if fr.text and getattr(fr.text[0], "month", None):
+                id3.add(fr)
+        id3.save(f.filename, v1=1, v2_version=3)
+    finally:
+        id3._restore(backup)
+
+
 def _save(f):
-    """Guarda. Los MP3 van en ID3v2.3 + UTF-16: es lo que el Explorador de Windows entiende para mostrar la portada."""
+    """Guarda. Los MP3 van en ID3v2.3 + UTF-16: es lo que el Explorador de Windows entiende para mostrar la portada.
+    Todos los caminos (etiquetas, letra/portada, deshacer) pasan por aquí."""
     libindex.forget(getattr(f, "filename", None))
-    if isinstance(f, MP3) or type(f).__name__ == "EasyMP3":
-        f.save(v2_version=3)
-    else:
-        f.save()
+    if isinstance(f, MP3):   # también EasyMP3 (es una subclase de MP3)
+        id3 = _id3_of(f)
+        if id3 is not None:
+            _save_id3_v23(f, id3)
+        return
+    f.save()
 
 
 def write_tags(path, changes):
@@ -199,7 +292,27 @@ def is_lrc(text):
 
 
 def mime_of(data):
-    return "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+    """Tipo de imagen según sus primeros bytes. Lo que no se reconoce se trata como JPEG (como antes)."""
+    data = data or b""
+    if data[:4] == b"\x89PNG":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:2] == b"BM":
+        return "image/bmp"
+    return "image/jpeg"
+
+
+def _embeddable(cover):
+    """Las portadas incrustadas solo pueden ser JPEG o PNG (WebP, BMP, GIF… no los muestra casi nadie):
+    lo demás se convierte. Devuelve los bytes listos (o los mismos si ya valían)."""
+    if not cover or mime_of(cover) in ("image/png", "image/jpeg"):
+        return cover
+    return prepare_cover(cover, None) or cover
 
 
 def _pop(tags, key):
@@ -309,9 +422,9 @@ def inspect_file(path):
         t = f.tags
         if isinstance(f, MP3):
             if t:
-                a = t.getall("APIC")
-                if a:
-                    d["cover"] = a[0].data
+                a = _front_of(t.getall("APIC"))
+                if a is not None:
+                    d["cover"] = a.data
                 u = t.getall("USLT")
                 if u:
                     d["lyrics"] = u[0].text
@@ -331,10 +444,19 @@ def inspect_file(path):
                         d["lyrics"] = v[0]
                         break
             if isinstance(f, FLAC):
-                if f.pictures:
-                    d["cover"] = f.pictures[0].data
+                pic = _front_of(f.pictures)
+                if pic is not None:
+                    d["cover"] = pic.data
             elif t and t.get("metadata_block_picture"):
-                d["cover"] = Picture(base64.b64decode(t["metadata_block_picture"][0])).data
+                pics = []
+                for b in t["metadata_block_picture"]:
+                    try:
+                        pics.append(Picture(base64.b64decode(b)))
+                    except Exception:
+                        pass
+                pic = _front_of(pics)
+                if pic is not None:
+                    d["cover"] = pic.data
         i = f.info
         secs = int(getattr(i, "length", 0) or 0)
         br = int(getattr(i, "bitrate", 0) or 0) // 1000
@@ -347,11 +469,40 @@ def inspect_file(path):
         d["info"] = " · ".join(parts)
     except Exception:
         note_quiet()
+        d["failed"] = True   # no se pudo leer (ocupado, dañado…): que nadie lo guarde en una caché
     return d
 
 
+# Tipos de imagen que NUNCA son la portada: contraportada (4), librito (5) y el propio disco (6)
+_NOT_FRONT = (4, 5, 6)
+
+
+def _front_index(pics):
+    """Posición de la portada delantera entre las imágenes (APIC / Picture): la de tipo 3; si no hay, la primera
+    que no sea contraportada, librito ni disco (muchos programas ponen la portada como tipo 0, «otra»).
+    None si solo hay contraportada/librito/disco: esas no se tocan ni se muestran como portada.
+    Lo que se muestra (_front_of) y lo que se cambia o quita (write_extra) es siempre la misma imagen."""
+    for i, p in enumerate(pics):
+        if getattr(p, "type", None) == 3:
+            return i
+    for i, p in enumerate(pics):
+        if getattr(p, "type", 0) not in _NOT_FRONT:
+            return i
+    return None
+
+
+def _front_of(pics):
+    """La imagen que se muestra como portada (la delantera) o None."""
+    pics = list(pics or [])
+    i = _front_index(pics)
+    return None if i is None else pics[i]
+
+
 def write_extra(path, lyrics=None, cover=None):
-    """Escribe letra y/o portada. cover=b'' significa quitar la portada."""
+    """Escribe letra y/o portada. cover=b'' significa quitar la portada (solo la delantera: la contraportada y
+    las demás imágenes se conservan). Una portada WebP/BMP/GIF se convierte antes a JPEG/PNG."""
+    if cover:
+        cover = _embeddable(cover)
     f = mutagen.File(path)
     if f is None:
         raise RuntimeError("formato no soportado")
@@ -367,20 +518,30 @@ def write_extra(path, lyrics=None, cover=None):
                 sy = parse_lrc(lyrics)
                 if len(sy) >= 2:  # letra con tiempos: también como SYLT (letra sincronizada de ID3)
                     t.add(SYLT(encoding=1, lang="eng", format=2, type=1, desc="", text=sy))
-        if cover is not None:
-            t.delall("APIC")
+        if cover is not None:   # solo se cambia/quita la portada delantera; contraportada, librito… se quedan
+            pics = t.getall("APIC")
+            i = _front_index(pics)
+            if i is not None:
+                t.pop(pics[i].HashKey, None)
             if cover:
-                t.add(APIC(encoding=1, mime=mime_of(cover), type=3, desc="Cover", data=cover))
+                used = {fr.desc for fr in t.getall("APIC")}
+                desc, n = "Cover", 2
+                while desc in used:   # la descripción es la clave del marco: que no pise otra imagen
+                    desc, n = f"Cover {n}", n + 1
+                t.add(APIC(encoding=1, mime=mime_of(cover), type=3, desc=desc, data=cover))
     elif isinstance(f, MP4):
         if lyrics is not None:
             _pop(t, "\xa9lyr")
             if lyrics.strip():
                 t["\xa9lyr"] = [lyrics]
-        if cover is not None:
+        if cover is not None:   # en MP4 las imágenes no tienen tipo: la primera es la portada, las demás se quedan
+            rest = list(t.get("covr") or [])[1:]
             _pop(t, "covr")
             if cover:
                 fmt = MP4Cover.FORMAT_PNG if mime_of(cover) == "image/png" else MP4Cover.FORMAT_JPEG
-                t["covr"] = [MP4Cover(cover, imageformat=fmt)]
+                rest.insert(0, MP4Cover(cover, imageformat=fmt))
+            if rest:
+                t["covr"] = rest
     else:
         if lyrics is not None:
             _pop(t, "lyrics")
@@ -396,16 +557,35 @@ def write_extra(path, lyrics=None, cover=None):
                     pic.width, pic.height, pic.depth = im.width(), im.height(), 24
                 except Exception:
                     note_quiet()
+            if cover:
+                pic.mime, pic.data = mime_of(cover), cover
             if isinstance(f, FLAC):
+                pics = list(f.pictures)
+                i = _front_index(pics)
+                if i is not None:
+                    pics.pop(i)
+                if cover:
+                    pics.insert(0, pic)
                 f.clear_pictures()
-                if cover:
-                    pic.mime, pic.data = mime_of(cover), cover
-                    f.add_picture(pic)
+                for p_ in pics:
+                    f.add_picture(p_)
             else:
-                _pop(t, "metadata_block_picture")
+                raw = list(t.get("metadata_block_picture") or [])
+                pics = []
+                for b in raw:
+                    try:
+                        pics.append(Picture(base64.b64decode(b)))
+                    except Exception:
+                        pics.append(None)   # una imagen que no se entiende: se deja tal cual
+                i = _front_index([p_ for p_ in pics if p_ is not None])
+                if i is not None:   # índice entre las que se entienden -> índice en la lista original
+                    i = [j for j, p_ in enumerate(pics) if p_ is not None][i]
+                    raw.pop(i)
                 if cover:
-                    pic.mime, pic.data = mime_of(cover), cover
-                    t["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+                    raw.insert(0, base64.b64encode(pic.write()).decode("ascii"))
+                _pop(t, "metadata_block_picture")
+                if raw:
+                    t["metadata_block_picture"] = raw
     _save(f)
 
 
@@ -732,14 +912,19 @@ def prepare_cover(data, max_side=1200):
     img = QImage.fromData(data)
     if img.isNull():
         return None
-    if not max_side or max(img.width(), img.height()) <= max_side:
+    kind = mime_of(data)
+    ok_fmt = kind in ("image/png", "image/jpeg")
+    if ok_fmt and (not max_side or max(img.width(), img.height()) <= max_side):
         return data
-    img = img.scaled(max_side, max_side, Qt.AspectRatioMode.KeepAspectRatio,
-                     Qt.TransformationMode.SmoothTransformation)
+    if max_side and max(img.width(), img.height()) > max_side:
+        img = img.scaled(max_side, max_side, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    # WebP, BMP, GIF…: se pasan a JPEG (o a PNG si tienen transparencia), que es lo que se puede incrustar
+    as_png = kind == "image/png" or (not ok_fmt and img.hasAlphaChannel())
     ba = QByteArray()
     buf = QBuffer(ba)
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    img.save(buf, "PNG" if data[:4] == b"\x89PNG" else "JPG", 90)
+    img.save(buf, "PNG" if as_png else "JPG", 90)
     return bytes(ba)
 
 
@@ -747,11 +932,20 @@ def prepare_cover(data, max_side=1200):
 PATTERNS = ["Artista - Título", "Pista - Título", "Álbum - Título", "Título"]
 
 
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"{p}{n}" for p in ("COM", "LPT")
+                                                                     for n in list("123456789") + ["¹", "²", "³"]}
+
+
 def safe_filename(name):
-    """Quita los caracteres que Windows no permite en nombres de archivo."""
+    """Quita los caracteres que Windows no permite en nombres de archivo y evita los nombres reservados
+    (CON, PRN, AUX, NUL, COM1…, LPT1…, también con extensión: «con.mp3» → «con_.mp3»)."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "")
     name = re.sub(r"\s+", " ", name).strip().rstrip(". ")
-    return name[:180]
+    name = name[:180].rstrip(". ")
+    stem, dot, rest = name.partition(".")
+    if stem.rstrip(" ").upper() in _WIN_RESERVED:
+        name = stem.rstrip(" ") + "_" + dot + rest
+    return name
 
 
 def app_installed(scheme):
