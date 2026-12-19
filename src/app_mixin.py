@@ -115,6 +115,9 @@ class AppMixin:
         b.setText(f"⬆ Actualizar a {tag}")   # corto para que quepa entero arriba (se traduce solo)
         b.setMinimumWidth(b.sizeHint().width())   # que la barra de arriba no lo recorte en ventanas estrechas
         b.show()
+        if hasattr(self, "fit_corner"):   # F1-10: la esquina crece; que los menús sigan cabiendo
+            self._corner_state = None
+            self.fit_corner()
 
     def on_update_button(self):
         setup = getattr(self, "_upd_setup_ready", "")
@@ -138,11 +141,19 @@ class AppMixin:
         self.cfg.setValue("lang", code)
         i18n.retranslate(self)
         self.update_lang_btn()
+        if hasattr(self, "fit_corner"):   # F1-10: los textos cambian de ancho; recolocar la esquina de los menús
+            self._corner_state = None
+            self.fit_corner()
         for fn in (self.update_vol_icon, self.update_xfer, self.update_tree_titles):
             try:
                 fn()
             except Exception:
                 note_quiet()
+        try:   # F1 G5: contador con plural y estado de la letra (no_i18n) en el idioma nuevo
+            self.update_sel_count()
+            self.set_lyr_status(getattr(self, "_lyr_raw", ""))
+        except Exception:
+            note_quiet()
         self.statusBar().showMessage({"es": "Idioma: Español", "en": "Language: English",
                                       "ru": "Язык: Русский"}.get(code, ""), 3000)
 
@@ -615,6 +626,7 @@ class AppMixin:
             dest = os.path.join(tempfile.gettempdir(), "MusicManager-update.zip")
         dlg = QProgressDialog("Descargando la actualización…", "Cancelar", 0, 100, self)
         dlg.setWindowTitle("Actualizando Music Manager")
+        dlg.setMinimumWidth(380)   # F1-04: que no cambie de ancho mientras avanzan los MB
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
@@ -1027,6 +1039,11 @@ class AppMixin:
         v.addWidget(stack, 1)
         row = QHBoxLayout()
         dots = QLabel("")
+        dots.setProperty("no_i18n", True)
+        dots.setTextFormat(Qt.TextFormat.RichText)
+        dots.setObjectName("welcomedots")
+        _on = self.palette().color(QPalette.ColorRole.Highlight).name()
+        _off = self.palette().color(QPalette.ColorRole.PlaceholderText).name()
         back = QPushButton(T("Atrás"))
         nxt = QPushButton("")
         nxt.setObjectName("accent")
@@ -1035,7 +1052,9 @@ class AppMixin:
 
         def upd():
             i = stack.currentIndex()
-            dots.setText("  ".join("●" if k == i else "○" for k in range(stack.count())))
+            # el mismo «●» para todos (con «○» el activo se veía más pequeño): el activo en el acento, el resto gris
+            dots.setText('<span style="font-size:14px;">' + "&nbsp;&nbsp;".join(
+                f'<span style="color:{_on if k == i else _off};">●</span>' for k in range(stack.count())) + "</span>")
             back.setEnabled(i > 0)
             nxt.setText(T("Empezar") if i == stack.count() - 1 else T("Siguiente"))
 
@@ -1120,8 +1139,8 @@ class AppMixin:
         cl.clicked.connect(d.reject)
         row.addWidget(cp)
         row.addStretch(1)
+        row.addWidget(gh)   # pie común: [auxiliares] … [principal][Cerrar]
         row.addWidget(cl)
-        row.addWidget(gh)
         v.addLayout(row)
         d.exec()
 

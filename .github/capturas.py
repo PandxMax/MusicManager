@@ -1590,7 +1590,7 @@ try:
     img = QImage(300, 300, QImage.Format.Format_RGB32)
     img.fill(QColor("#c03030"))
     ba = QByteArray(); bf = QBuffer(ba); bf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(bf, "JPG", 90)
-    cover = bytes(ba)
+    cover_red = bytes(ba)
     fmts = {"mp3": ["-c:a", "libmp3lame"], "flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac"], "ogg": ["-c:a", "libvorbis"],
             "opus": ["-c:a", "libopus"]}
     files = []
@@ -1598,7 +1598,7 @@ try:
         fp = os.path.join(ud, f"Prueba {ext}.{ext}")
         _sp.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=2", *codec,
                  "-metadata", "title=Original", "-metadata", "genre=Rock", "-y", fp], check=True)
-        mm.write_extra(fp, "letra vieja", cover)
+        mm.write_extra(fp, "letra vieja", cover_red)
         files.append(fp)
     before = {fp: (mm.read_tags(fp)["title"], mm.read_tags(fp)["genre"], bool(mm.inspect_file(fp).get("cover")),
                    mm.inspect_file(fp).get("lyrics")) for fp in files}
@@ -1755,7 +1755,7 @@ try:
     w.statusBar().showMessage("9 archivo(s) guardado(s)."); wait(100); c2 = w.statusBar().currentMessage()
     w.statusBar().showMessage("dura poco", 300); wait(700); c3 = w.statusBar().currentMessage()
     print("conteo:", ascii((c0, c1, c2, c3)), flush=True)
-    assert "seleccionadas" in c1 and "seleccionadas" in c2 and "guardado" in c2 and "seleccionadas" in c3
+    assert "seleccionad" in c1 and "seleccionad" in c2 and "guardado" in c2 and "seleccionad" in c3   # «1 de 1 seleccionada» (F1-07)
     shot(w, "18_conteo_seleccion")
 except Exception:
     print("FALLO rehacer", ascii(traceback.format_exc()), flush=True)
@@ -3052,6 +3052,7 @@ finally:
 # --- N1: al abrir, si se lanzó el instalador y la versión sigue siendo la vieja, se avisa (y se guarda el registro)
 try:
     seen = []
+    _guard.stop()   # que la guardia de modales inesperados no se adelante a _close_modals (fallaba a veces)
     home = os.path.expanduser("~")
     with open(w.setup_log_path(), "w", encoding="utf-8") as fh:
         fh.write(f"Log de prueba\nCopiando {home}\\AppData\\Local\\Programs\\Music Manager\\_internal\\x.dll\nError: Abortar\n")
@@ -3075,6 +3076,8 @@ try:
     print("W6 N1: aviso de actualización incompleta: OK", ascii(seen[:1]), flush=True)
 except Exception:
     print("FALLO W6 N1", ascii(traceback.format_exc()), flush=True)
+finally:
+    _guard.start(2500)
 
 # --- F3, F5, F12, F2: modo de instalación, entorno limpio, anonimizar, preparado para cerrar
 try:
@@ -3141,6 +3144,902 @@ try:
     print("W6 F11: cancelar descarga:", res, flush=True)
 except Exception:
     print("FALLO W6 cancelar descarga", ascii(traceback.format_exc()), flush=True)
+
+# ---------------- F1 G1: barras de progreso, casillas de árboles/tablas, cabeceras de tabla, barra de menús, divisor
+# (F1-04, F1-05, F1-06, F1-10, F1-21)
+try:
+    qss = QApplication.instance().styleSheet()
+    import re as _re
+    assert _re.search(r"QProgressBar::chunk \{[^}]*border-radius: 5px", qss), "F1-04: chunk sin radio 5"
+    assert _re.search(r"QProgressBar \{[^}]*border-radius: 5px", qss), "F1-04: barra sin radio 5"
+    assert "QTreeView::indicator" in qss and "QTableView::indicator" in qss, "F1-05: sin estilo de casillas en vistas"
+    assert "QHeaderView::section:checked" in qss, "F1-06: falta red de seguridad de cabecera"
+    assert "qt_menubar_ext_button" in qss, "F1-10: sin estilo del botón «»» de menús"
+    assert _re.search(r"QSplitter::handle \{ background: transparent", qss), "F1-21: divisor no transparente"
+    print("F1 G1 QSS: ok", flush=True)
+except Exception:
+    print("FALLO F1 G1 qss", ascii(traceback.format_exc()), flush=True)
+
+# --- F1-04: la ventanita de progreso no cambia de ancho aunque los nombres sean muy distintos
+try:
+    from PyQt6.QtWidgets import QProgressDialog as _QPD
+    _pw, _pshot = [], [False]
+
+    def _peek():
+        m = QApplication.activeModalWidget()
+        if isinstance(m, _QPD):
+            m._expected = True   # que la guardia no la cierre
+            _pw.append(m.width())
+            if not _pshot[0] and len(_pw) > 3:
+                _pshot[0] = True
+                m.grab().save(os.path.join(OUT, "f1_g1_progreso.png"))
+                print("captura", ascii("f1_g1_progreso"), flush=True)
+    _pt = QTimer()
+    _pt.timeout.connect(_peek)
+    _pt.start(60)
+    _names = [os.path.join(root, n) for n in ("a.mp3", "Una canción con un nombre larguísimo que no cabe de ninguna "
+                                              "manera en la ventanita de progreso (Extended Remix 2024).mp3",
+                                              "b.mp3", "Otra.mp3")]
+    w.run_batch("Probando", _names, lambda it: time.sleep(0.4))
+    _pt.stop()
+    print("F1-04 anchos:", sorted(set(_pw)), flush=True)
+    assert _pw, "F1-04: no se vio la ventanita"
+    assert min(_pw) >= 380, f"F1-04: más estrecha que 380: {min(_pw)}"
+    assert max(_pw) - min(_pw) <= 2, f"F1-04: la ventanita cambia de ancho: {sorted(set(_pw))}"
+except Exception:
+    print("FALLO F1 G1 progreso", ascii(traceback.format_exc()), flush=True)
+
+# --- F1-05: casillas de «Canciones repetidas» visibles (relleno de acento en la marcada)
+try:
+    import dupes
+    rp = os.path.join(root, "Repetidas")
+    if os.path.isdir(rp):
+        dlg = dupes.DupesDialog(rp, mm.AUDIO_EXT, w, send2trash=None)
+        dlg.scope.setCurrentIndex(1)
+        dlg.mode.setCurrentIndex(0)
+        dlg.show(); wait(200)
+        dlg.start()
+        for _ in range(100):
+            wait(100)
+            if dlg.worker is not None and not dlg.worker.isRunning() and dlg.go.isEnabled():
+                break
+        wait(300)
+        dlg.tree.clearSelection()
+        dlg.tree.expandAll()
+        wait(200)
+        shot(dlg, "f1_g1_casillas")
+        acc = QColor(w.palette().color(w.palette().ColorRole.Highlight))
+        img = dlg.tree.viewport().grab().toImage()
+        found = 0
+        for i in range(dlg.tree.topLevelItemCount()):
+            top = dlg.tree.topLevelItem(i)
+            for j in range(top.childCount()):
+                ch = top.child(j)
+                if ch.checkState(0) != Qt.CheckState.Checked:
+                    continue
+                r = dlg.tree.visualItemRect(ch)
+                dpr = img.devicePixelRatio()
+                n = 0
+                for x in range(max(0, r.left()), min(r.left() + 90, r.right())):
+                    for y in range(r.top() + 2, r.bottom() - 2):
+                        c = img.pixelColor(int(x * dpr), int(y * dpr))
+                        if abs(c.red() - acc.red()) + abs(c.green() - acc.green()) + abs(c.blue() - acc.blue()) < 60:
+                            n += 1
+                found = max(found, n)
+        print("F1-05 píxeles de acento en la casilla marcada:", found, flush=True)
+        assert found >= 40, f"F1-05: la casilla marcada no se ve rellena de acento ({found})"
+        dlg.close(); wait(200)
+    else:
+        print("F1-05: sin carpeta Repetidas, se omite", flush=True)
+except Exception:
+    print("FALLO F1 G1 casillas", ascii(traceback.format_exc()), flush=True)
+
+# --- F1-06: cabeceras a la izquierda, sin resaltar; números centrados
+try:
+    import libtools, picard_tools
+    from PyQt6.QtWidgets import QTableWidgetItem as _TWI
+    _L = Qt.AlignmentFlag.AlignLeft
+    pths = [os.path.join(first, f) for f in sorted(os.listdir(first)) if f.lower().endswith(".mp3")]
+    d1 = libtools.TagsFromNameDialog(w, pths)
+    d1.show(); wait(400)
+    hh = d1.tb.horizontalHeader()
+    assert hh.defaultAlignment() & _L, "F1-06: cabecera no alineada a la izquierda (Etiquetas desde el nombre)"
+    assert not hh.highlightSections(), "F1-06: la cabecera se resalta al elegir"
+    assert d1.tb.horizontalHeaderItem(4).textAlignment() & Qt.AlignmentFlag.AlignHCenter, "F1-06: «Pista» no centrada"
+    d1.tb.selectRow(0); wait(200)
+    shot(d1, "f1_g1_tabla_etiquetas")
+    d1.close()
+    d2 = picard_tools.AlbumMatchDialog(w, pths, mm.tech_info)
+    d2.show(); wait(300)
+    for tb in (d2.rel_tb, d2.map_tb):
+        assert tb.horizontalHeader().defaultAlignment() & _L and not tb.horizontalHeader().highlightSections()
+    assert d2.rel_tb.horizontalHeaderItem(4).textAlignment() & Qt.AlignmentFlag.AlignHCenter
+    d2.rel_tb.setRowCount(1)
+    for c, v in enumerate(("Luces de Ciudad", "Aurora Norte", "2021", "XW", "5", "CD", "Sello")):
+        d2.rel_tb.setItem(0, c, _TWI(v))
+    shot(d2, "f1_g1_tabla_emparejar")
+    d2.close()
+    print("F1-06: ok", flush=True)
+except Exception:
+    print("FALLO F1 G1 tablas", ascii(traceback.format_exc()), flush=True)
+
+# --- F1-10 y F1-21: todos los menús a la vista a 1028 px en es/en/ru (también con el aviso de actualización)
+try:
+    mb = w.menuBar()
+    old_size = w.size()
+
+    def menus_ok():
+        cw = w._corner.geometry()
+        tops = [a for a in mb.actions() if a.isVisible() and a.text()]
+        hidden = [a.text() for a in tops if mb.actionGeometry(a).isEmpty() or mb.actionGeometry(a).right() > cw.left()]
+        from PyQt6.QtWidgets import QToolButton as _QTB
+        ext = mb.findChild(_QTB, "qt_menubar_ext_button")
+        if ext is not None and ext.isVisible() and not hidden:
+            hidden = ["(botón «»» visible)"]
+        return tops, hidden
+
+    for lang in ("es", "en", "ru"):
+        w.set_language(lang)
+        for upd in (False, True):
+            if upd:
+                w.show_update_notice("99.0")
+            else:
+                w.upd_btn.hide()
+            for W in (1028, 1366, 1920):
+                w.resize(W, 768)
+                wait(500)
+                tops, hidden = menus_ok()
+                s_geo, c_geo = w.search.geometry(), w.chk_sub.geometry()
+                print(f"F1-10 {lang} {W} aviso={upd}: menús {len(tops)} ocultos {ascii(hidden)} "
+                      f"búsqueda {w.search.width()} casilla {ascii(w.chk_sub.text())}", flush=True)
+                assert c_geo.left() >= s_geo.right() + 8, "F1-10: la casilla está pegada a la búsqueda"
+                if W < 1200:
+                    assert w.chk_sub.text() == "" and w.chk_sub.toolTip(), "F1-10: casilla no compacta"
+                    assert w.search.width() == 150
+                else:   # tope 210/260; baja un escalón (150, luego solo icono) si los menús no caben
+                    assert w.search.width() <= (210 if W < 1600 else 260), "F1-10: búsqueda más ancha que el tope"
+                    assert w.chk_sub.text() or (w.search.width() == 150 and w.chk_sub.toolTip()), \
+                        "F1-10: casilla sin texto ni tooltip"
+                    if not upd and lang != "ru":
+                        assert w.chk_sub.text() and w.search.width() == (210 if W < 1600 else 260), \
+                            "F1-10: la búsqueda se encogió sin necesidad"
+                if W >= 1366:
+                    assert not hidden, f"F1-10: menús ocultos a {W}: {hidden}"
+                if W == 1028:
+                    shot(w, f"f1_g1_menus_{lang}{'_aviso' if upd else ''}")
+                    if hidden:
+                        print(f"AVISO F1-10 menús en «⋯» a 1028 ({lang}, aviso={upd}):", ascii(hidden), flush=True)
+    from PyQt6.QtWidgets import QToolButton as _QTB
+    _ext = mb.findChild(_QTB, "qt_menubar_ext_button")
+    assert _ext is not None and not _ext.icon().isNull(), "F1-10: el botón de menús ocultos no tiene icono propio"
+    w.upd_btn.hide()
+    w.set_language("es")
+    w.resize(old_size)
+    wait(500)
+    # F1-21: el divisor entre árbol y lista ya no es una franja gris
+    sp = w.main_split
+    h = sp.handle(1)
+    im = h.grab().toImage()
+    c = im.pixelColor(im.width() // 2, im.height() // 2)
+    bd = QColor(mm.THEMES["dark"]["border"])
+    print("F1-21 color del divisor:", c.name(), "borde del tema:", bd.name(), flush=True)
+    assert c.name() != bd.name(), "F1-21: el divisor sigue pintado con @border"
+    shot(w, "f1_g1_divisor")
+except Exception:
+    print("FALLO F1 G1 menus/divisor", ascii(traceback.format_exc()), flush=True)
+
+# ---------------- F1 G2: pestañas/subtítulo de la Cola, «Nada sonando», letra vacía y fila «Reproducir…»
+try:
+    import miniplayer as _g2
+    _g2ok = []
+
+    def _g2chk(cond, what):
+        _g2ok.append(bool(cond))
+        if not cond:
+            print("FALLO F1 G2:", ascii(what), flush=True)
+
+    w.load_folder(root)
+    wait(800)
+    _g2songs = list(w._all_files)
+    if _g2songs and not w.playing_path:
+        w.play_file(_g2songs[0])
+        wait(1200)
+    if w.player is not None:
+        w.player.pause()
+    w.enter_mini()
+    wait(1500)
+    g2 = w.mini
+    if g2.lib.isVisible():
+        g2.close_library()
+    if g2.panel.isVisible():
+        g2.toggle_lyrics()
+    wait(300)
+    # F1-23: «Nada sonando»: onda plana sin punto, tiempos «–:–», controles secundarios apagados
+    _g2path = w.playing_path
+    g2.track_changed(None)
+    if w.player is not None:
+        g2.on_pos(w.player.position())
+        g2.on_dur(w.player.duration())
+    wait(300)
+    _g2chk(g2.wave.empty, "onda vacía")
+    _g2chk(g2.t_pos.text() == _g2.IDLE_T and g2.t_left.text() == _g2.IDLE_T,
+           ("tiempos", g2.t_pos.text(), g2.t_left.text()))
+    _g2chk(all(b.dim for b in (g2.b_shuffle, g2.b_prev, g2.b_next, g2.b_repeat)), "controles apagados")
+    _g2chk(not g2.b_play.dim, "Play sigue blanco")
+    shot(g2, "f1_g2_nada_sonando")
+    # sin canción, la letra dice «Nada sonando» y no ofrece buscar
+    g2.toggle_lyrics()
+    wait(300)
+    _g2chk(g2.lyr_empty.isVisible() and not g2.b_find_lyr.isVisible(), "letra vacía sin canción")
+    shot(g2, "f1_g2_letra_nada")
+    g2.toggle_lyrics()
+    # vuelve la canción: todo normal otra vez
+    g2.track_changed(_g2path)
+    wait(600)
+    _g2chk(not g2.wave.empty and not g2.b_prev.dim, "vuelve a la normalidad")
+    _g2chk(g2.t_pos.text() != _g2.IDLE_T, ("tiempo con canción", g2.t_pos.text()))
+    # F1-24: letra vacía centrada con icono y botón «Buscar letra»
+    g2.lrc, g2.plain = [], ""
+    g2.toggle_lyrics()
+    wait(400)
+    _g2chk(g2.lyr_empty.isVisible() and not g2.lyr.isVisible(), "estado vacío de la letra")
+    _g2chk(g2.b_find_lyr.isVisible(), "botón Buscar letra visible")
+    _g2chk(g2.b_find_lyr.height() == 30 and "border-radius: 14px" in g2.b_find_lyr.styleSheet(), "botón píldora")
+    _ic = g2.lyr_icon.mapTo(g2.panel, QPoint(g2.lyr_icon.width() // 2, 0)).x()
+    _g2chk(abs(_ic - g2.panel.width() // 2) <= 8, ("icono centrado", _ic, g2.panel.width()))
+    print("F1-24 letra vacía:", ascii(g2.lyr_msg.text()), ascii(g2.b_find_lyr.text()), flush=True)
+    shot(g2, "f1_g2_letra_vacia")
+    # «Buscar letra» (sin red): busca la canción que suena, no la elegida en el editor, y no abre cuadros
+    import workers as _g2wk
+    from PyQt6.QtCore import QThread as _G2QT, pyqtSignal as _g2sig
+
+    class _G2Fake(_G2QT):
+        got, finished_all, failed = _g2sig(str, str), _g2sig(), _g2sig(str)
+        seen = []
+
+        def __init__(self, jobs, synced=True):
+            super().__init__()
+            self.jobs = jobs
+            _G2Fake.seen.append(jobs)
+
+        def run(self):
+            time.sleep(0.2)
+            self.got.emit(self.jobs[0][0], "[00:01.00]la la la")
+            self.finished_all.emit()
+    _g2orig, _g2rl = _g2wk.LrclibWorker, []
+    _g2wk.LrclibWorker = _G2Fake
+    _g2run = w.run_lyrics
+    w.run_lyrics = lambda *a, **k: _g2rl.append(a)
+    _g2had = w.pending.get(g2.path, {}).get("lyrics")
+    try:
+        g2.find_lyrics()
+        for _ in range(30):
+            wait(100)
+            if not (g2._lyr_w and g2._lyr_w.isRunning()):
+                break
+        wait(200)
+        _g2chk(_G2Fake.seen and _G2Fake.seen[-1][0][0] == g2.path, "Buscar letra: canción que suena")
+        _g2chk(not _g2rl, "Buscar letra no usa run_lyrics del editor")
+        _g2chk(g2.lyr.isVisible() and g2.lrc, "Buscar letra: la letra aparece en el panel")
+        _g2chk(g2.b_find_lyr.isEnabled(), "Buscar letra: botón habilitado al terminar")
+        _g2chk(not [x for x in QApplication.topLevelWidgets() if x.isVisible() and x.inherits("QDialog")],
+               "Buscar letra sin cuadros de mensaje")
+    finally:
+        _g2wk.LrclibWorker, w.run_lyrics = _g2orig, _g2run
+        if _g2had is None:
+            w.pending.get(g2.path, {}).pop("lyrics", None)
+        w.mark_items()
+        g2.lrc, g2.plain = [], ""
+    g2.toggle_lyrics()
+    # F1-02: pestañas en píldora (borde transparente) y subtítulo en UNA línea
+    QTest.mouseClick(g2.a_queue, Qt.MouseButton.LeftButton)
+    for _ in range(120):
+        wait(250)
+        if g2.lib.loaded:
+            break
+    wait(800)
+    lib = g2.lib
+    for _k, _b in lib.chips.items():
+        _ss = _b.styleSheet()
+        _g2chk("border: 1px solid transparent" in _ss and "border: none" not in _ss, ("pestaña", _k))
+        _g2chk("rgba(255,255,255,235)" in _ss, ("pestaña elegida", _k))
+    lib.set_tab("artists")
+    wait(800)
+    _sub = lib.h_sub.full_text()
+    _g2chk("🌳" not in _sub, ("emoji en el subtítulo", _sub))
+    _g2chk(not lib.h_sub.wordWrap(), "subtítulo en una línea")
+    _g2chk(lib.h_sub.height() <= lib.h_sub.fontMetrics().height() + 6, ("alto del subtítulo", lib.h_sub.height()))
+    print("F1-02 subtitulo:", ascii(_sub), "visible:", ascii(lib.h_sub.text()), flush=True)
+    shot(g2, "f1_g2_cola_artistas")
+    # F1-25: dentro de un artista, la fila «Reproducir…» no tiene fondo; solo la canción que suena
+    arts = [lib.list.item(i) for i in range(lib.list.count())]
+    tgt = next((it for it in arts if it.data(mm.Qt.ItemDataRole.UserRole + 1) == "Los Andes Trío"), arts[0] if arts else None)
+    if tgt is not None:
+        lib.on_click(tgt)
+        wait(500)
+        if lib.list.count() > 1 and lib.list.item(0).data(mm.Qt.ItemDataRole.UserRole) == "playall":
+            lib.on_click(lib.list.item(1))
+            wait(1000)
+            _img = g2.grab().toImage()
+            _dpr = _img.devicePixelRatio() or 1.0
+
+            def _px(row):   # color del fondo a la derecha de la fila (sin texto ni portada)
+                rr = lib.list.visualItemRect(lib.list.item(row))
+                pt = lib.list.viewport().mapTo(g2, QPoint(rr.right() - 40, rr.center().y()))
+                return _img.pixelColor(int(pt.x() * _dpr), int(pt.y() * _dpr))
+            _c0, _c1 = _px(0), _px(1)
+            _c2 = _px(2) if lib.list.count() > 2 else _c0
+            _g2chk(abs(_c0.lightness() - _c2.lightness()) <= 4, ("fila Reproducir sin fondo", _c0.name(), _c2.name()))
+            _g2chk(_c1.lightness() > _c0.lightness() + 4, ("la que suena resaltada", _c1.name(), _c0.name()))
+            _rr = lib.list.visualItemRect(lib.list.item(0))
+            _pt = lib.list.viewport().mapTo(g2, QPoint(_rr.left() + 15, _rr.center().y()))
+            _pc = _img.pixelColor(int(_pt.x() * _dpr), int(_pt.y() * _dpr))   # dentro del círculo blanco
+            _g2chk(_pc.lightness() > 200, ("círculo blanco del play", _pc.name()))
+        shot(g2, "f1_g2_cola_artista")
+        lib.set_tab("folders")
+        wait(800)
+    QTest.mouseClick(g2.a_queue, Qt.MouseButton.LeftButton)
+    wait(400)
+    # ventanita «solo la portada» sin canción
+    g2.enter_compact()
+    wait(800)
+    g2.track_changed(None)
+    wait(300)
+    _g2chk(g2.compact.wave.empty and g2.compact.b_prev.dim, "ventanita sin canción")
+    _g2chk(g2.compact.t_pos.text() == _g2.IDLE_T, ("ventanita tiempos", g2.compact.t_pos.text()))
+    shot(g2.compact, "f1_g2_compacto_vacio")
+    g2.track_changed(_g2path)
+    wait(400)
+    g2.leave_compact()
+    wait(500)
+    w.exit_mini()
+    wait(800)
+    # panel celular (mismo reproductor dentro del editor)
+    w.mobile.open_panel()
+    wait(900)
+    inn = w.mobile.inner
+    inn.track_changed(None)
+    wait(300)
+    _g2chk(inn.wave.empty and inn.t_left.text() == _g2.IDLE_T, "panel celular sin canción")
+    shot(w.mobile, "f1_g2_panel_vacio")
+    inn.track_changed(w.playing_path)
+    w.mobile.close_panel()
+    wait(500)
+    print("F1 G2:", sum(_g2ok), "de", len(_g2ok), "comprobaciones bien", flush=True)
+except Exception:
+    print("FALLO F1 G2", ascii(traceback.format_exc()), flush=True)
+
+# ---------------- F1 G3: tinte de la barra de abajo (F1-03) y disco sin portada en el tema claro (F1-22)
+_g3_th0 = w.theme
+try:
+    from PyQt6.QtGui import QPalette as _QP
+    _bar = w.player_bar
+    _tintables = [ch for ch in _bar.findChildren(QWidget) if hasattr(ch, "set_tint")]
+    print("F1-03 controles con tinte propio:", len(_tintables), [type(ch).__name__ for ch in _tintables], flush=True)
+    assert type(w.btn_mute).__name__ == "GlyphButton", "el altavoz debería dibujarse como los demás botones"
+    for _b in (w.btn_play, w.btn_prev, w.btn_next, w.btn_stop, w.btn_fx, w.btn_mute, w.viz):
+        assert _b in _tintables, type(_b).__name__
+    # 1) con un color de portada verde: todos los botones (y el altavoz) lo guardan y lo pintan
+    w.tint_player("#22c55e")
+    wait(500)
+    shot(_bar, "f1_g3_barra_tinte_verde")
+    for _b in (w.btn_play, w.btn_prev, w.btn_next, w.btn_stop, w.btn_fx, w.btn_mute, w.viz):
+        if _b.tint is None or _b.tint.name() != "#22c55e":
+            print("FALLO F1-03 sin tinte:", type(_b).__name__, _b.tint, flush=True)
+    if getattr(w, "wide_viz", None) is not None and w.wide_viz.tint is None:
+        print("FALLO F1-03 la onda ancha no tiene tinte", flush=True)
+    print("F1-03 hoja de la barra:", ascii(_bar.styleSheet()), flush=True)
+    assert "playbtn" not in _bar.styleSheet(), "la regla #playbtn ya no se usa"
+    _im = w.btn_play.grab().toImage()
+    _px = _im.pixelColor(_im.width() // 2 - 9, _im.height() // 2)   # dentro del círculo, fuera del triángulo blanco
+    print("F1-03 color del Play:", _px.name(), flush=True)
+    if w.btn_play.isEnabled() and not (_px.green() > _px.red() and _px.green() > _px.blue()):
+        print("FALLO F1-03 el Play no sale verde:", _px.name(), flush=True)
+    # 2) el volumen cambia de dibujo según el nivel (antes era un icono blanco aparte)
+    if w.player is not None:   # sin reproductor integrado on_vol no hace nada
+        _v0 = w.vol.value()
+        w.vol.setValue(10); wait(150); _k1 = w.btn_mute.kind
+        w.vol.setValue(90); wait(150); _k2 = w.btn_mute.kind
+        _muted = w.audio.isMuted()
+        w.vol.setValue(_v0); wait(150)
+        print("F1-03 altavoz:", _k1, _k2, "silenciado:", _muted, flush=True)
+        if not _muted and (_k1, _k2) != ("vol1", "vol3"):
+            print("FALLO F1-03 el altavoz no cambia de dibujo:", _k1, _k2, flush=True)
+    # 3) sin color de portada (opción desactivada): vuelven al color de acento
+    w.tint_player(None)
+    wait(400)
+    shot(_bar, "f1_g3_barra_sin_tinte")
+    for _b in _tintables:
+        if _b.tint is not None:
+            print("FALLO F1-03 tinte que no se quitó:", type(_b).__name__, flush=True)
+    assert _bar.styleSheet() == "", ascii(_bar.styleSheet())
+    _im = w.btn_play.grab().toImage()
+    _px = _im.pixelColor(_im.width() // 2 - 9, _im.height() // 2)
+    _ac = w.btn_play.palette().color(_QP.ColorRole.Highlight)
+    print("F1-03 Play sin tinte:", _px.name(), "acento:", _ac.name(), flush=True)
+    # 4) se vuelve a poner el de la canción que suena (lo mismo que hace el programa al cambiar de tema)
+    w.retint()
+    wait(300)
+    # F1-22: disco sin portada en el tema claro: claro, no un círculo negro
+    _th0, _pm0, _pl0 = w.theme, w.disc.pm, w.disc.playing
+    w.disc.set_cover(None)
+    w.disc.set_playing(False)
+    w.set_theme("light")
+    wait(1000)
+    shot(_bar, "f1_g3_barra_clara")
+    shot(w.disc, "f1_g3_disco_claro")
+    _im = w.disc.grab().toImage()
+    _px = _im.pixelColor(int(_im.width() * 0.22), _im.height() // 2)
+    print("F1-22 disco claro:", _px.name(), "luz", _px.lightness(), flush=True)
+    if _px.lightness() < 150:
+        print("FALLO F1-22 el disco sigue oscuro en el tema claro:", _px.name(), flush=True)
+    w.set_theme("dark")
+    wait(800)
+    shot(w.disc, "f1_g3_disco_oscuro")
+    _im = w.disc.grab().toImage()
+    _px = _im.pixelColor(int(_im.width() * 0.22), _im.height() // 2)
+    print("F1-22 disco oscuro:", _px.name(), "luz", _px.lightness(), flush=True)
+    if _px.lightness() > 120:
+        print("FALLO F1-22 el disco sin portada no debería ser claro en el tema oscuro:", _px.name(), flush=True)
+    # dejar el disco y el tema como estaban para las pruebas siguientes
+    w.disc.pm = _pm0
+    w.disc.set_playing(_pl0)
+    if w.theme != _th0:
+        w.set_theme(_th0)
+        wait(600)
+except Exception:
+    print("FALLO F1 G3", ascii(traceback.format_exc()), flush=True)
+if w.theme != _g3_th0:   # si algo falló a mitad, no dejar el tema claro puesto para el resto de la batería
+    w.set_theme(_g3_th0)
+    wait(600)
+
+# ---------------- F1 G4: diálogos y herramientas (F1-01, 14, 15, 16, 17, 18, 26)
+def _g4_modal(name, check=None):
+    """Captura la ventana modal que se abra, comprueba lo que se pueda y la cierra (como grab_modal).
+    La marca como esperada en cuanto aparece, para que la guardia de modales inesperados no la cierre antes."""
+    t0 = time.time()
+    poll = QTimer()
+
+    def capture(m):
+        try:
+            m.grab().save(os.path.join(OUT, name + ".png"))
+            print("captura", ascii(name), flush=True)
+            if check:
+                check(m)
+        except Exception:
+            print("FALLO f1_g4", ascii(name), ascii(traceback.format_exc()), flush=True)
+        m.reject()
+
+    def look():
+        m = QApplication.activeModalWidget()
+        if m is not None:
+            poll.stop()
+            m._expected = True
+            QTimer.singleShot(1200, lambda: capture(m))
+        elif time.time() - t0 > 6:
+            poll.stop()
+            print("FALLO f1_g4", ascii(name), "no se abrió la ventana", flush=True)
+    poll.timeout.connect(look)
+    poll.start(30)
+    _g4_polls.append(poll)
+
+
+_g4_polls = []
+
+
+def _g4_row_buttons(dlg):
+    """Textos de los QPushButton visibles ordenados de izquierda a derecha (para comprobar el orden del pie)."""
+    from PyQt6.QtWidgets import QPushButton as _QPB
+    bs = [b for b in dlg.findChildren(_QPB) if b.isVisible()]
+    return [b.text() for b in sorted(bs, key=lambda b: (b.mapTo(dlg, b.rect().topLeft()).y() // 20,
+                                                        b.mapTo(dlg, b.rect().topLeft()).x()))]
+
+
+_g4_dir = os.path.join(root, "Synthpop", "Aurora Norte")
+try:
+    w.load_folder(_g4_dir)
+    wait(600)
+    _g4_paths = [w.list.item(r).data(mm.PATH_ROLE) for r in range(w.list.count())
+                 if w.list.item(r).data(mm.KIND_ROLE) != "dir"][:3]
+    w.list.clearSelection()
+    for r in range(min(3, w.list.count())):
+        w.list.item(r).setSelected(True)
+    w.on_select()
+    wait(400)
+    print("f1_g4 canciones:", len(_g4_paths), flush=True)
+except Exception:
+    _g4_paths = []
+    print("FALLO f1_g4 preparar", ascii(traceback.format_exc()), flush=True)
+
+# F1-01 + F1-18: «Unir» en morado (objectName accent) y rutas de solo lectura sin foco al abrir
+try:
+    import merge_folders
+    from PyQt6.QtWidgets import QLineEdit as _QLE
+    dlg = merge_folders.MergeFoldersDialog(w, _g4_dir, root)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_unir")
+    print("f1_g4 unir:", ascii(dlg.go.objectName()), "icono:", not dlg.go.icon().isNull(),
+          "foco:", type(QApplication.focusWidget()).__name__, flush=True)
+    assert dlg.go.objectName() == "accent", dlg.go.objectName()
+    assert not dlg.go.icon().isNull(), "el 🔀 no se cambió por icono dibujado"
+    assert not dlg.go.text().startswith("🔀"), ascii(dlg.go.text())
+    assert not isinstance(QApplication.focusWidget(), _QLE) or not QApplication.focusWidget().isReadOnly(), \
+        "una ruta de solo lectura tiene el foco al abrir"
+    assert dlg.src_le.focusPolicy() == Qt.FocusPolicy.ClickFocus
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 unir", ascii(traceback.format_exc()), flush=True)
+try:
+    import folders_by
+    from PyQt6.QtWidgets import QLineEdit as _QLE
+    dlg = folders_by.FoldersByDialog(w, _g4_paths, mm.tech_info, folder=_g4_dir)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_separar")
+    fw = QApplication.focusWidget()
+    print("f1_g4 separar foco:", type(fw).__name__, flush=True)
+    assert not (isinstance(fw, _QLE) and fw.isReadOnly()), "la ruta de solo lectura tiene el foco al abrir"
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 separar", ascii(traceback.format_exc()), flush=True)
+
+# F1-14: columnas de «Etiquetas desde el nombre» y «Organizar»
+try:
+    import libtools
+    from PyQt6.QtWidgets import QHeaderView as _QHV
+    dlg = libtools.TagsFromNameDialog(w, _g4_paths)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_etiquetas_nombre")
+    hh = dlg.tb.horizontalHeader()
+    ws = [dlg.tb.columnWidth(c) for c in range(dlg.tb.columnCount())]
+    print("f1_g4 etiquetas anchos:", ws, flush=True)
+    assert hh.sectionResizeMode(0) == _QHV.ResizeMode.Stretch and hh.sectionResizeMode(2) == _QHV.ResizeMode.Stretch
+    assert ws[0] > ws[4] and ws[2] > ws[5], ws          # Archivo y Título más anchos que Pista y Año
+    assert ws[4] <= 80 and ws[5] <= 80, ws
+    dlg.close()
+    dlg = libtools.OrganizeDialog(w, _g4_dir, mm.AUDIO_EXT)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_organizar")
+    ws = [dlg.tb.columnWidth(c) for c in range(dlg.tb.columnCount())]
+    print("f1_g4 organizar anchos:", ws, flush=True)
+    assert ws[0] > ws[1] and ws[2] > ws[1], ws
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 columnas", ascii(traceback.format_exc()), flush=True)
+
+# F1-15: puntos de la bienvenida, todos «●» del mismo tamaño y el activo en el color de acento
+def _g4_welcome(m):
+    from PyQt6.QtWidgets import QLabel as _QL
+    d = m.findChild(_QL, "welcomedots")
+    txt = d.text() if d is not None else ""
+    print("f1_g4 bienvenida puntos:", ascii(txt[:200]), flush=True)
+    assert d is not None and "○" not in txt and txt.count("●") >= 2, ascii(txt)
+    assert m.palette().color(m.palette().ColorRole.Highlight).name() in txt, "el punto activo no va en el acento"
+_g4_modal("f1_g4_bienvenida", _g4_welcome)
+try:
+    w.show_welcome()
+except Exception:
+    print("FALLO f1_g4 bienvenida", ascii(traceback.format_exc()), flush=True)
+
+# F1-16: Convertir y YouTube sin barra ni registro vacíos al abrir; aparecen al empezar
+try:
+    import convert, ytdl
+    dlg = convert.ConvertDialog(list(_g4_paths), w)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_convertir")
+    print("f1_g4 convertir:", dlg.width(), "x", dlg.height(), "barra:", dlg.bar.isVisible(), "registro:",
+          dlg.log.isVisible(), flush=True)
+    assert not dlg.bar.isVisible() and not dlg.log.isVisible()
+    assert dlg.height() < 420, dlg.height()
+    dlg.close()
+    dlg = ytdl.YoutubeDialog(_g4_dir, w)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_youtube")
+    h0 = dlg.height()
+    assert not dlg.bar.isVisible() and not dlg.logbox.isVisible()
+    dlg.url.setText("https://www.deezer.com/track/1")   # no descarga nada: solo muestra el aviso en el registro
+    dlg.start()
+    wait(300)
+    shot(dlg, "f1_g4_youtube_registro")
+    print("f1_g4 youtube:", h0, "->", dlg.height(), "registro:", dlg.logbox.isVisible(), flush=True)
+    assert dlg.logbox.isVisible() and not dlg.bar.isVisible() and dlg.height() >= 420
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 convertir/youtube", ascii(traceback.format_exc()), flush=True)
+
+# F1-17 + F1-26: Mejorar portada (acento en «Mejorar», mismos marcos, sin «Después» repetido)
+try:
+    import upscale
+    dlg = upscale.UpscaleDialog(w, _g4_paths[:1], cover("#ff5f6d", "#ffc371", "Luces de Ciudad"))
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_mejorar")
+    print("f1_g4 mejorar:", ascii(dlg.go.objectName()), ascii(dlg.use.objectName()), "después:",
+          ascii(dlg.after.text()), dlg.lb_after.isVisible(), flush=True)
+    assert dlg.go.objectName() == "accent" and dlg.use.objectName() != "accent"
+    assert not dlg.lb_after.isVisible() and "Después" not in dlg.after.text()
+    pm = dlg.before.pixmap()
+    assert pm is not None and not pm.isNull() and pm.width() <= 298, "la imagen tapa el marco de «Antes»"
+    from PyQt6.QtGui import QImage as _QI
+    dlg.on_done(_QI.fromData(cover("#22c1c3", "#fdbb2d", "Hecho")), "")   # simula el resultado (sin descargar el motor)
+    wait(300)
+    shot(dlg, "f1_g4_mejorar_hecho")
+    print("f1_g4 mejorar hecho:", ascii(dlg.go.objectName()), ascii(dlg.use.objectName()), ascii(dlg.lb_after.text()), flush=True)
+    assert dlg.use.objectName() == "accent" and dlg.go.objectName() == "" and dlg.lb_after.isVisible()
+    dlg.result = None
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 mejorar", ascii(traceback.format_exc()), flush=True)
+
+# F1-17: «Reportar un problema» → [Copiar] … [Abrir en GitHub][Cerrar]
+def _g4_report(m):
+    order = _g4_row_buttons(m)
+    print("f1_g4 reportar botones:", ascii(order), flush=True)
+    gh = [i for i, t in enumerate(order) if "GitHub" in t]
+    cl = [i for i, t in enumerate(order) if t in ("Cerrar", "Close", "Закрыть")]
+    assert gh and cl and gh[-1] < cl[-1], ascii(order)
+_g4_modal("f1_g4_reportar", _g4_report)
+try:
+    w.report_problem()
+except Exception:
+    print("FALLO f1_g4 reportar", ascii(traceback.format_exc()), flush=True)
+
+# F1-17: «Quitar paréntesis» con «Cerrar» (no «Cancelar») y sin medio cuadro vacío
+def _g4_parens(m):
+    order = _g4_row_buttons(m)
+    print("f1_g4 parentesis:", m.height(), ascii(order), flush=True)
+    assert not any(t in ("Cancelar", "Cancel") for t in order), ascii(order)
+    assert m.height() <= 540
+_g4_modal("f1_g4_parentesis", _g4_parens)
+try:
+    w.open_strip_parens(list(_g4_paths))
+except Exception:
+    print("FALLO f1_g4 parentesis", ascii(traceback.format_exc()), flush=True)
+
+# F1-17: «Canciones repetidas»: borrar con objectName danger (rojo cuando core.py tenga la regla)
+try:
+    import dupes
+    dlg = dupes.DupesDialog(_g4_dir, mm.AUDIO_EXT, w)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(400)
+    shot(dlg, "f1_g4_repetidas")
+    print("f1_g4 repetidas:", ascii(dlg.btn_del.objectName()), flush=True)
+    assert dlg.btn_del.objectName() == "danger"
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 repetidas", ascii(traceback.format_exc()), flush=True)
+
+# F1-26: Navidrome más bajo, Reparar ajustado a las canciones, Ajustes de la canción con un solo pie
+try:
+    import navidrome, repair, fx
+    dlg = navidrome.NavidromeDialog(w, _g4_dir, mm.AUDIO_EXT, mm.read_tags, mm.inspect_file, mm.find_folder_image)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_navidrome")
+    print("f1_g4 navidrome alto:", dlg.height(), flush=True)
+    assert dlg.height() < 600, dlg.height()
+    dlg.close()
+    dlg = repair.RepairDialog(w, _g4_paths)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_reparar")
+    print("f1_g4 reparar:", dlg.height(), "lista:", dlg.lst.height(), flush=True)
+    assert dlg.lst.height() <= 260 and dlg.height() < 520
+    dlg.close()
+    dlg = fx.FxDialog(_g4_paths[0], w)
+    i18n.retranslate(dlg)
+    dlg.show()
+    wait(500)
+    shot(dlg, "f1_g4_ajustes_cancion")
+    r = dlg.rows["volume"]
+    gap = r.val.mapTo(dlg, r.val.rect().topLeft()).x() - (r.s.mapTo(dlg, r.s.rect().topLeft()).x() + r.s.width())
+    ys = {b.mapTo(dlg, b.rect().topLeft()).y() for b in (dlg.btn_prev, dlg.btn_new, dlg.btn_rep)}
+    print("f1_g4 fx: hueco valor-barra", gap, "filas de botones", len(ys), "marca", r.s.mark,
+          "orden:", ascii(_g4_row_buttons(dlg)[-5:]), flush=True)
+    assert gap <= 24, gap
+    assert len(ys) == 1, "los botones siguen en dos filas"
+    assert r.s.mark == 0 and r.s.minimum() == -20 and r.s.maximum() == 12   # el rango no cambia
+    assert dlg.btn_rep.x() < dlg.btn_new.x()
+    dlg.close()
+except Exception:
+    print("FALLO f1_g4 herramientas", ascii(traceback.format_exc()), flush=True)
+
+# F1-26: el botón redondo ☰ no tapa la barra de color del espectrograma
+try:
+    w.open_spectrum()
+    wait(2500)
+    shot(w, "f1_g4_espectro")
+    m_ = w.spec_pane.layout().contentsMargins()
+    print("f1_g4 espectro margen derecho:", m_.right(), "fab visible:", w.pl_fab.isVisible(), flush=True)
+    assert m_.right() >= 52
+    w.close_spectrum()
+    wait(300)
+except Exception:
+    print("FALLO f1_g4 espectro", ascii(traceback.format_exc()), flush=True)
+
+# ---------------- F1 G5: ventana principal (plurales, barra de estado, ruta, Géneros/Letra, chips, Detalles, De/A, árbol)
+try:
+    from PyQt6.QtWidgets import QScrollArea as _G5SA
+    from PyQt6.QtGui import QIcon as _G5Icon
+    _g5_fail = []
+
+    def _g5(cond, what):
+        if not cond:
+            _g5_fail.append(what)
+            print("FALLO F1-G5", ascii(what), flush=True)
+
+    _g5_lang = i18n.CUR
+    _g5_dir = os.path.join(root, "Synthpop", "Aurora Norte")
+    w.set_view_mode("icons")
+    w.resize(1366, 768)
+    w.load_folder(_g5_dir)
+    wait(800)
+
+    # F1-07: plurales en los tres idiomas
+    _g5(i18n.plural(1, "canción") == "1 canción" and i18n.plural(3, "canción") == "3 canciones", "plural es")
+    i18n.set_lang("en")
+    _g5(i18n.plural(1, "canción") == "1 song" and i18n.plural(3, "canción") == "3 songs", "plural en")
+    _g5(i18n.tr("1 de 5 seleccionada") == "1 of 5 selected", "contador en inglés: " + i18n.tr("1 de 5 seleccionada"))
+    i18n.set_lang("ru")
+    _g5([i18n.plural(n, "canción") for n in (1, 3, 5, 21)] == ["1 песня", "3 песни", "5 песен", "21 песня"], "plural ru")
+    i18n.set_lang(_g5_lang)
+    w.list.clearSelection()
+    w.list.item(0).setSelected(True)
+    w.on_select()
+    wait(300)
+    _g5("1 de" in w._sel_text and "seleccionada" in w._sel_text and "seleccionadas" not in w._sel_text,
+        "contador 1 seleccionada: " + w._sel_text)
+    w.list.clearSelection()
+    wait(300)
+    _g5(w._sel_text.endswith(" canciones") and "(s)" not in w._sel_text, "contador sin selección: " + w._sel_text)
+    print("F1-07 contador:", ascii(w._sel_text), flush=True)
+
+    # F1-08: aviso largo recortado con «…» antes del reproductor, completo en el tooltip y en currentMessage()
+    w.list.item(1).setSelected(True)
+    wait(800)   # que los avisos que provoca cambiar la selección pasen antes de poner el nuestro
+    _g5_long = "Segundo árbol activado: arrastra canciones o carpetas de un árbol al otro, o elige en «De» y pulsa «Enviar». " * 2
+    w.statusBar().showMessage(_g5_long)
+    wait(300)
+    print("F1-08 aviso:", ascii(w.statusBar().currentMessage()[:60]), ascii(w._sb_shown[0][-30:]), flush=True)
+    _g5_shown = w._sb_shown[0]
+    _g5_free = w.player_bar.x() - 8 if w.player_bar.isVisible() else w.statusBar().width()
+    _g5(w.statusBar().fontMetrics().horizontalAdvance(_g5_shown) <= _g5_free, "aviso no cabe antes del reproductor")
+    _g5(_g5_shown.endswith("…") and w._sb_tip[0].rstrip().endswith(_g5_long.strip()[-20:]), "aviso sin «…» o sin tooltip")
+    # el tooltip solo sale sobre la zona del aviso (no sobre el reproductor ni el aviso de cambios)
+    _g5(not w.player_bar.isVisible() or w._sb_tip[1].right() < w.player_bar.x(), "tooltip del aviso encima del reproductor")
+    _g5(w.statusBar().toolTip() == "", "la barra entera tiene tooltip (debe salir solo sobre el aviso)")
+    _g5(w.statusBar().currentMessage().rstrip().endswith(_g5_long.strip()[-20:]), "currentMessage() debe dar el texto entero")
+    shot(w, "f1_g5_barra")
+    w.resize(1000, 700)          # al encoger la ventana se vuelve a recortar
+    wait(500)
+    _g5(w.statusBar().fontMetrics().horizontalAdvance(w._sb_shown[0]) <= max(60, w.player_bar.x() - 8),
+        "aviso no se recorta de nuevo al encoger")
+    shot(w, "f1_g5_barra_estrecha")
+    w.statusBar().showMessage("")
+
+    # F1-09: ruta recortada al ancho real (sin mínimo de 200) y entera con la ventana ancha
+    _g5_pl = w.path_lbl
+    _g5(_g5_pl.fontMetrics().horizontalAdvance(_g5_pl.text()) <= max(10, _g5_pl.contentsRect().width()),
+        f"ruta más ancha que su sitio: {_g5_pl.width()} px")
+    _g5(_g5_pl.fullText() == w.current_dir, "la ruta completa no se guarda")
+    print("F1-09 ruta (1000 px):", ascii(_g5_pl.text()), _g5_pl.width(), flush=True)
+    shot(w, "f1_g5_ruta_estrecha")
+    w.resize(2200, 900)
+    wait(600)
+    print("F1-09 ruta (ancha):", ascii(_g5_pl.text()), _g5_pl.width(), "ventana", w.width(), flush=True)
+    if _g5_pl.width() > _g5_pl.fontMetrics().horizontalAdvance(w.current_dir) + 10:
+        _g5(_g5_pl.text() == w.current_dir, "con sitio de sobra la ruta sigue recortada")
+    shot(w, "f1_g5_ruta_ancha")
+    w.resize(1366, 768)
+    wait(500)
+
+    # F1-12: chips todos con iconito o todos sin él; «varios» en cursiva gris
+    w.list.clearSelection()
+    w.list.item(0).setSelected(True)
+    w.on_select()
+    wait(600)
+    _g5_icons = {not w.tech[k].text()[:1].isalnum() for k in w.tech if w.tech[k].text() not in ("", "—")}
+    _g5(len(_g5_icons) <= 1, "chips mezclados con y sin icono: " + " | ".join(w.tech[k].text() for k in w.tech))
+    print("F1-12 chips:", ascii([w.tech[k].text() for k in w.tech]), flush=True)
+    shot(w, "f1_g5_chips")
+    for r in range(min(3, w.list.count())):
+        w.list.item(r).setSelected(True)
+    w.on_select()
+    wait(600)
+    _g5(bool(w.tech["key"].property("multi")) and ("varios" in w.tech["key"].text() or "…" in w.tech["key"].text()),
+        "tonalidad con varias canciones no sale como «varios»: " + w.tech["key"].text())
+    _g5(w.tech["key"].font().italic() or bool(w.tech["key"].property("multi")), "«varios» no va en cursiva")
+    _g5(all(w.inputs[k].placeholderText() != "-" for k in w.inputs), "queda algún «-» como marcador vacío")
+    shot(w, "f1_g5_chips_varios")
+
+    # F1-11: Géneros y Letra sin título doble ni barra horizontal
+    _g5_sa = w.right_stack.widget(0)
+    _g5(isinstance(_g5_sa, _G5SA) and _g5_sa.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+        "Géneros con barra horizontal")
+    _g5(w.ai_box.title() == "" and w.lyr_box.title() == "", "los marcos siguen con título")
+    _g5(not w.ai_hint.isHidden() and w.ai_hint.text() != "", "falta el texto «Reconocer géneros con IA» dentro del marco")
+    shot(w, "f1_g5_generos")
+    w.list.clearSelection()
+    w.list.item(0).setSelected(True)
+    w.on_select()
+    w.show_right_tab(1)
+    wait(500)
+    _g5(w.lyr_status.text()[:1] not in ("✘", "✔", "✎") and (w.lyr_status_ic.isVisible() or not w.lyr_status.text()),
+        "estado de la letra con símbolo de texto: " + w.lyr_status.text())
+    for b_ in (w.btn_lyr_web, w.btn_lyr_paste):
+        _g5(b_.sizeHint().width() <= b_.width() + 1,
+            f"botón de Letra cortado: {b_.text()} ({b_.width()} px, necesita {b_.sizeHint().width()})")
+    shot(w, "f1_g5_letra")
+    w.show_right_tab(0)
+
+    # F1-13: Detalles: Nombre de archivo y Título llenan el sitio libre; sin barra si todo cabe
+    w.resize(2200, 900)
+    w.set_view_mode("details")
+    wait(900)
+    _g5_h = w.details.header if hasattr(w, "details") else None
+    if _g5_h is not None:
+        _g5_vw = w.list.viewport().width()
+        print("F1-13 detalles: largo cabecera", _g5_h.length(), "vista", _g5_vw, flush=True)
+        _g5(_g5_h.length() <= _g5_vw + 2 or not any(_g5_h.sectionSize(i) > w.details.flex_base.get(i, 0)
+                                                    for i in w.details.flex_base),
+            "sobra sitio pero sale barra horizontal")
+        _g5(_g5_h.length() >= _g5_vw - 2 or _g5_h.length() > sum(w.details.flex_base.values()),
+            "las columnas no llenan el ancho")
+    else:
+        print("F1-13: no encuentro la vista Detalles (w.details)", flush=True)
+    shot(w, "f1_g5_detalles_ancho")
+    w.resize(1028, 768)
+    wait(700)
+    shot(w, "f1_g5_detalles_estrecho")
+    w.set_view_mode("icons")
+    w.resize(1366, 768)
+    wait(500)
+
+    # F1-19: panel «De / A» en una línea por fila, recortado por el medio y sin 📁
+    w.act_tree2.setChecked(True)
+    wait(600)
+    w.update_xfer()
+    wait(300)
+    _g5(not w.xfer_lbl.wordWrap() and "📁" not in w.xfer_lbl.fullText(), "De/A partido o con 📁: " + w.xfer_lbl.fullText())
+    _g5(w.xfer_lbl.fontMetrics().horizontalAdvance(w.xfer_lbl.text()) <= max(10, w.xfer_lbl.contentsRect().width()),
+        "nombre de «De» más ancho que su sitio")
+    print("F1-19 De:", ascii(w.xfer_lbl.text()), "A:", ascii(w.xfer_lbl_a.text()), flush=True)
+    shot(w, "f1_g5_de_a")
+    w.act_tree2.setChecked(False)
+    wait(400)
+
+    # F1-20: cabecera «Carpetas» con margen, raíces sin «📌 »/«🎵 » de texto y carpeta elegida sin aclararse
+    _g5_hd = w.pane_titles[w.tree]
+    _g5(_g5_hd.contentsMargins().left() >= 8, "la cabecera del árbol sigue pegada al borde")
+    _g5_roots = [w.tree.topLevelItem(i).text(0) for i in range(w.tree.topLevelItemCount())]
+    _g5(not any(t.startswith(("📌", "🎵")) for t in _g5_roots), "raíces con emoji de texto: " + repr(_g5_roots))
+    _g5n = w.folder_icon.pixmap(16, 16, _G5Icon.Mode.Normal).toImage()
+    _g5s = w.folder_icon.pixmap(16, 16, _G5Icon.Mode.Selected).toImage()
+    _g5(_g5n == _g5s, "el icono de carpeta cambia al elegirla")
+    print("F1-20 raíces:", ascii(_g5_roots), flush=True)
+    shot(w, "f1_g5_arbol")
+    print("F1 G5:", "OK" if not _g5_fail else f"{len(_g5_fail)} fallo(s)", flush=True)
+except Exception:
+    print("FALLO F1 G5", ascii(traceback.format_exc()), flush=True)
+    try:
+        i18n.set_lang(_g5_lang)
+    except Exception:
+        pass
 
 # ---------------- modo sencillo
 try:

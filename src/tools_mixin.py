@@ -54,7 +54,7 @@ class ToolsMixin:
         self.close_spectrum(restore=False)
         pane = QWidget()
         pv = QVBoxLayout(pane)
-        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setContentsMargins(0, 0, 56, 0)   # 56 px a la derecha: el botón redondo ☰ ya no tapa la barra de color
         top = QHBoxLayout()
         back = QPushButton("⬅ Volver a metadatos y letra")
         back.setObjectName("tabbtn")

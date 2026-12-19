@@ -27,10 +27,19 @@ def dialog_header(v, title, subtitle):
     v.addSpacing(4)
 
 
-def nice_table(tb):
+def nice_table(tb, center=()):
     tb.setShowGrid(False)
     tb.setAlternatingRowColors(True)
     tb.verticalHeader().setDefaultSectionSize(34)
+    # F1-06: títulos a la izquierda como el texto, sin la cabecera morada al elegir; las columnas de números
+    # (center) van centradas en cabecera y celdas
+    hh = tb.horizontalHeader()
+    hh.setHighlightSections(False)
+    hh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    for c in center:
+        it = tb.horizontalHeaderItem(c)
+        if it is not None:
+            it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 from i18n import tr as T
 
 from version import APP_VERSION
@@ -498,7 +507,7 @@ class AlbumMatchDialog(QDialog):
         self.rel_tb.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.rel_tb.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.rel_tb.setMaximumHeight(200)
-        nice_table(self.rel_tb)
+        nice_table(self.rel_tb, center=(4,))
         self.rel_tb.itemSelectionChanged.connect(self.pick_release)
         v.addWidget(self.rel_tb)
         self.map_tb = QTableWidget(len(self.paths), 3)
@@ -608,7 +617,10 @@ class AlbumMatchDialog(QDialog):
         self.rel_tb.setRowCount(len(res))
         for i, r in enumerate(res):
             for c, val in enumerate((r["title"], r["artist"], r["date"], r["country"], str(r["tracks"]), r["format"], r["label"])):
-                self.rel_tb.setItem(i, c, QTableWidgetItem(val))
+                it = QTableWidgetItem(val)
+                if c == 4:   # «Pistas»: número centrado (F1-06)
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.rel_tb.setItem(i, c, it)
         self.rel_tb.blockSignals(False)
         self.status.setText(T(f"{len(res)} lanzamientos encontrados. Elige el que coincide con tus archivos ({n} canciones).")
                             if res else T("No se encontró el álbum en MusicBrainz. Prueba a escribir el nombre de otra forma."))

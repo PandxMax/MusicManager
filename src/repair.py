@@ -170,7 +170,9 @@ class RepairDialog(QDialog):
         self.lst = QListWidget()
         for p in self.paths:
             self.lst.addItem(os.path.basename(p))
-        v.addWidget(self.lst, 1)
+        # alto según las canciones (máx. 260): con 2-3 canciones la ventana ya no sale medio vacía
+        self.lst.setFixedHeight(max(64, min(len(self.paths) * 28 + 12, 260)))
+        v.addWidget(self.lst)
         self.r_copy = QRadioButton(T("Guardar como copia («… (reparada)») junto al original"))
         self.r_copy.setChecked(True)
         self.r_repl = QRadioButton(T("Reemplazar el original"))
@@ -199,6 +201,8 @@ class RepairDialog(QDialog):
         br.addWidget(self.go)
         br.addWidget(self.close_btn)
         v.addLayout(br)
+        self.adjustSize()
+        self.resize(600, self.height())
 
     def start(self):
         if not ffmpeg_exe():

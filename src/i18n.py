@@ -455,3 +455,56 @@ def retranslate(root):
                 _apply(o, "wtip", o.toolTip, o.setToolTip)
             if o.windowTitle() and o.isWindow():
                 _apply(o, "wt", o.windowTitle, o.setWindowTitle)
+
+
+# ---------------------------------------------------------------- F1-07: plurales («1 canción», «3 canciones»)
+# palabra en español (singular) → (plural es, singular en, plural en, ruso 1, ruso 2-4, ruso 5+)
+PLURALS = {
+    "canción": ("canciones", "song", "songs", "песня", "песни", "песен"),
+    "carpeta": ("carpetas", "folder", "folders", "папка", "папки", "папок"),
+    "álbum": ("álbumes", "album", "albums", "альбом", "альбома", "альбомов"),
+    "grupo": ("grupos", "group", "groups", "группа", "группы", "групп"),
+    "archivo": ("archivos", "file", "files", "файл", "файла", "файлов"),
+    "elemento": ("elementos", "item", "items", "элемент", "элемента", "элементов"),
+    "artista": ("artistas", "artist", "artists", "исполнитель", "исполнителя", "исполнителей"),
+}
+
+
+def _ru_form(n):
+    n = abs(int(n))
+    if n % 10 == 1 and n % 100 != 11:
+        return 0
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return 1
+    return 2
+
+
+def plural_word(n, one, many=None):
+    """Solo la palabra en la forma que toca para n y en el idioma actual: plural_word(1, "canción") → «canción»."""
+    try:
+        n_ = int(n)
+    except (TypeError, ValueError):
+        n_ = 2
+    row = PLURALS.get(one)
+    if row is None:   # palabra sin traducción conocida: al menos el número concuerda en español
+        return one if n_ == 1 else (many or one)
+    es_many, en1, en2, r1, r2, r5 = row
+    if CUR == "en":
+        return en1 if n_ == 1 else en2
+    if CUR == "ru":
+        return (r1, r2, r5)[_ru_form(n_)]
+    return one if n_ == 1 else (many or es_many)
+
+
+def plural(n, one, many=None):
+    """«1 canción», «3 canciones», «3 songs», «3 песни»… ya en el idioma actual (no hace falta pasarlo por tr)."""
+    return f"{n} {plural_word(n, one, many)}"
+
+
+def pick(n, one, many):
+    """Forma en ESPAÑOL según n, para meterla en una frase que luego se traduce entera con tr():
+    T(f"{n} {pick(n, 'canción cargada', 'canciones cargadas')}"). Cada forma singular tiene su fila en i18n_more."""
+    try:
+        return one if abs(int(n)) == 1 else many
+    except (TypeError, ValueError):
+        return many

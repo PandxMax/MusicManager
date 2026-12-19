@@ -5,6 +5,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QProgressBar,
                              QTreeWidget, QTreeWidgetItem, QHeaderView, QMessageBox, QCheckBox)
 from i18n import tr as T
+from i18n import pick   # F1-07
 
 LOSSLESS = {".flac", ".wav", ".aiff", ".aif", ".ape", ".wv", ".alac"}
 
@@ -303,6 +304,7 @@ class DupesDialog(QDialog):
         v.addWidget(self.status)
         br = QHBoxLayout()
         self.btn_del = QPushButton("🗑 Enviar las marcadas a la papelera")
+        self.btn_del.setObjectName("danger")   # F1-17: rojo con la regla QPushButton#danger de core.py (sin ella se ve igual que antes)
         self.btn_del.setEnabled(False)
         self.btn_del.clicked.connect(self.delete_checked)
         close = QPushButton("Cerrar")
@@ -389,11 +391,12 @@ class DupesDialog(QDialog):
         sel = self.checked()
         size = sum(os.path.getsize(p) for p in sel if os.path.exists(p))
         self.btn_del.setEnabled(bool(sel))
-        txt = T(f"{n} grupos de repetidas · {len(sel)} marcadas ({fmt_size(size)}). "
-                f"Doble clic para ver la canción en la lista.")
+        txt = T(f"{n} {pick(n, 'grupo', 'grupos')} de repetidas · {len(sel)} {pick(len(sel), 'marcada', 'marcadas')} "
+                f"({fmt_size(size)}). Doble clic para ver la canción en la lista.")
         if self.review_n:
-            txt += " " + T(f"⚠ En {self.review_n} grupo(s) hay copias que no se marcaron solas (duración o artista "
-                           f"distintos): decide tú.")
+            rn = self.review_n   # F1-07: sin «grupo(s)»
+            txt += " " + T(f"⚠ En {rn} {pick(rn, 'grupo hay copias', 'grupos hay copias')} que no se marcaron solas "
+                           f"(duración o artista distintos): decide tú.")
         self.status.setText(txt)
 
     def open_item(self, it, _col):

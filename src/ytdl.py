@@ -204,6 +204,8 @@ class YoutubeDialog(QDialog):
         self.status = QLabel("")
         self.logbox = QPlainTextEdit()
         self.logbox.setReadOnly(True)
+        self.bar.hide()       # barra y registro aparecen al empezar (antes la ventana salía medio vacía)
+        self.logbox.hide()
         v.addWidget(self.bar)
         v.addWidget(self.status)
         v.addWidget(self.logbox, 1)
@@ -217,6 +219,16 @@ class YoutubeDialog(QDialog):
         br.addWidget(self.go)
         br.addWidget(close)
         v.addLayout(br)
+        self.adjustSize()
+        self.resize(max(560, self.width()), self.height())
+
+    def reveal(self, bar=True):
+        """Muestra el registro (y la barra) la primera vez que hace falta y agranda la ventana."""
+        if bar:
+            self.bar.show()
+        self.logbox.show()
+        if self.height() < 420:
+            self.resize(self.width(), 420)
 
     def pick_dir(self):
         d = QFileDialog.getExistingDirectory(self, "Carpeta de destino", self.dir.text())
@@ -230,6 +242,7 @@ class YoutubeDialog(QDialog):
             return
         if "deezer." in url.lower():
             self.status.setText(T("Deezer no permite descargar canciones completas (están protegidas)."))
+            self.reveal(bar=False)
             self.logbox.setPlainText("Las canciones de Deezer están cifradas (DRM) y solo hay 30 s de muestra pública, "
                                      "así que no se pueden bajar. Busca la misma canción en YouTube o SoundCloud y pega ese enlace.")
             return
@@ -237,6 +250,7 @@ class YoutubeDialog(QDialog):
             self.status.setText(T("Elige una carpeta de destino que exista."))
             return
         self.go.setEnabled(False)
+        self.reveal()
         self.bar.setValue(0)
         self.logbox.clear()
         self.status.setText(T("Empezando…"))

@@ -619,6 +619,7 @@ QToolButton#viewbtn:checked { background: @accent; border-color: @accent; }
 QHeaderView::section { background: @surface2; color: @text; border: none; border-right: 1px solid @border;
                        border-bottom: 1px solid @border; padding: 4px 8px; font-weight: 600; }
 QHeaderView::section:hover { background: @accent_soft; }
+QHeaderView::section:checked { background: @surface2; }
 QFrame#xfer { background: @surface2; border: 1px solid @border; border-radius: 10px; }
 QToolBar QLineEdit { min-width: 200px; }
 QLabel#title { font-size: 15px; font-weight: 700; }
@@ -634,6 +635,7 @@ QToolButton#foldmini:hover { background: @accent_soft; border-color: @accent; }
 QToolButton#foldbar { background: transparent; border: none; border-top: 1px solid @border; color: @muted; padding: 2px 8px; font-size: 12px; }
 QToolButton#foldbar:hover { background: @accent_soft; color: @text; }
 QLabel#techchip { background: @surface2; border: 1px solid @border; border-radius: 10px; padding: 2px 8px; font-size: 12px; }
+QLabel#techchip[multi="true"] { color: @muted; font-style: italic; }
 QLabel#chip { background: @surface2; border: 1px solid @border; border-radius: 10px; padding: 2px 7px; font-size: 11px; }
 QPushButton#tabbtn { border-radius: 10px; padding: 7px 10px; }
 QFrame#plpanel { background: @window; border: 1px solid @border; border-radius: 14px; }
@@ -657,12 +659,12 @@ QLabel#nowtitle { font-weight: 600; }
 QLabel#nowcover { background: @base; border-radius: 8px; }
 QPushButton#tbtn { background: transparent; border: none; font-size: 17px; padding: 4px 8px; border-radius: 8px; }
 QPushButton#tbtn:hover { background: @accent_soft; }
-QPushButton#playbtn { background: @accent; color: white; border: none; border-radius: 14px; min-width: 28px;
-                      max-width: 28px; min-height: 28px; max-height: 28px; font-size: 13px; padding: 0; }
-QPushButton#playbtn:hover { background: @accent_hover; }
 QMenuBar { background: @surface; border-bottom: 1px solid @border; padding: 2px 4px; }
-QMenuBar::item { padding: 6px 12px; border-radius: 6px; background: transparent; }
+QMenuBar::item { padding: 6px 9px; border-radius: 6px; background: transparent; }
 QMenuBar::item:selected { background: @accent_soft; }
+QToolButton#qt_menubar_ext_button { background: transparent; border: none; padding: 0px; border-radius: 6px; }
+QToolButton#qt_menubar_ext_button:hover { background: @accent_soft; }
+QToolButton#qt_menubar_ext_button::menu-indicator { image: none; width: 0px; }
 QLabel#cover { background: @base; border: 1px solid @border; border-radius: 14px; }
 QGroupBox { border: 1px solid @border; border-radius: 12px; margin-top: 16px; padding: 12px 8px 8px 8px; }
 QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 14px; padding: 0 6px;
@@ -675,6 +677,9 @@ QPushButton:disabled { color: @muted; }
 QPushButton#accent { background: @accent; color: white; border-color: @accent; font-weight: 600; }
 QPushButton#accent:hover { background: @accent_hover; }
 QPushButton#accent:disabled { background: @surface2; color: @muted; border-color: @border; }
+QPushButton#danger { background: transparent; color: @danger; border-color: @danger; }
+QPushButton#danger:hover { background: rgba(239, 68, 68, 40); }
+QPushButton#danger:disabled { color: @muted; border-color: @border; }
 QLineEdit, QPlainTextEdit, QTextBrowser { background: @base; border: 1px solid @border; border-radius: 8px;
                                          padding: 5px 8px; selection-background-color: @accent; selection-color: white; }
 QLineEdit:focus, QPlainTextEdit:focus { border-color: @accent; }
@@ -696,8 +701,8 @@ QSlider::groove:horizontal { height: 6px; background: @border; border-radius: 3p
 QSlider::sub-page:horizontal { background: @accent; border-radius: 3px; }
 QSlider::handle:horizontal { background: white; border: 2px solid @accent; width: 12px; height: 12px;
                              margin: -6px 0; border-radius: 8px; }
-QSplitter::handle { background: @border; border-radius: 3px; margin: 2px; }
-QSplitter::handle:hover { background: @accent; }
+QSplitter::handle { background: transparent; border-radius: 3px; margin: 2px; }
+QSplitter::handle:hover { background: @accent_soft; }
 QSplitter::handle:disabled { background: transparent; }
 QStatusBar { background: @surface; border-top: 1px solid @border; color: @muted; }
 QMenu { background: @surface; border: 1px solid @border; border-radius: 12px; padding: 6px; }
@@ -727,6 +732,13 @@ QCheckBox::indicator:checked { background: @accent; border-color: @accent; image
 QRadioButton::indicator:checked { border-color: @accent; background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
                                   stop:0 @accent, stop:0.45 @accent, stop:0.55 @base, stop:1 @base); }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: @border; background: @surface; }
+QTreeView::indicator, QTableView::indicator, QListView::indicator { width: 16px; height: 16px; border: 1.5px solid @muted;
+                                                                   border-radius: 5px; background: @base; }
+QTreeView::indicator:hover, QTableView::indicator:hover, QListView::indicator:hover { border-color: @accent; }
+QTreeView::indicator:checked, QTableView::indicator:checked, QListView::indicator:checked { background: @accent;
+                                                                   border-color: @accent; image: url(@img_check); }
+QTreeView::indicator:checked:selected, QTableView::indicator:checked:selected,
+QListView::indicator:checked:selected { border-color: white; }
 QTabWidget::pane { background: @surface; border: 1px solid @border; border-radius: 12px; top: -1px; padding: 6px; }
 QTabBar::tab { background: transparent; color: @muted; border: none; border-radius: 8px; padding: 8px 16px; margin: 0 4px 6px 0; }
 QTabBar::tab:hover { background: @accent_soft; color: @text; }
@@ -737,9 +749,9 @@ QTableView, QTableWidget { background: @base; alternate-background-color: @surfa
 QTableView::item { padding: 4px 8px; border: none; }
 QTableView QTableCornerButton::section { background: @surface2; border: none; }
 QHeaderView { background: transparent; border: none; }
-QProgressBar { background: @surface2; border: none; border-radius: 6px; min-height: 10px; max-height: 10px;
+QProgressBar { background: @surface2; border: none; border-radius: 5px; min-height: 10px; max-height: 10px;
                text-align: center; color: transparent; }
-QProgressBar::chunk { background: @accent; border-radius: 6px; }
+QProgressBar::chunk { background: @accent; border-radius: 5px; }
 QSpinBox, QDoubleSpinBox { background: @base; border: 1px solid @border; border-radius: 8px; padding: 4px 8px; }
 QSpinBox:focus, QDoubleSpinBox:focus { border-color: @accent; }
 QTreeView { show-decoration-selected: 1; }
@@ -793,6 +805,7 @@ ACCENTS = [("#7c5cff", "Violeta"), ("#3b82f6", "Azul"), ("#06b6d4", "Cian"), ("#
 
 def apply_theme(app, name, accent=None):
     t = dict(THEMES.get(name, THEMES["dark"]))
+    t.setdefault("danger", "#dc2626" if name == "light" else "#ef4444")
     if accent and QColor(accent).isValid():
         ac = QColor(accent)
         t["accent"] = ac.name()

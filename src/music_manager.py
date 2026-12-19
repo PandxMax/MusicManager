@@ -84,6 +84,17 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.chats = {}
         self.default_icon = note_icon()
         self.folder_icon = QFileIconProvider().icon(QFileIconProvider.IconType.Folder)
+        try:   # F1-20: la carpeta elegida no se aclara (Qt usaba una versión desvaída en modo «Selected»)
+            fi_ = QIcon()
+            for sz_ in (16, 20, 24, 32, 48, 64):
+                pm_ = self.folder_icon.pixmap(sz_, sz_)
+                if not pm_.isNull():
+                    for mode_ in (QIcon.Mode.Normal, QIcon.Mode.Selected, QIcon.Mode.Active):
+                        fi_.addPixmap(pm_, mode_)
+            if not fi_.isNull():
+                self.folder_icon = fi_
+        except Exception:
+            note_quiet()
         self.clip = None
         self.back_stack, self.fwd_stack, self._nav_busy = [], [], False
         self.field_widgets = {}
@@ -139,6 +150,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.search = QLineEdit()
         self.search.setPlaceholderText("🔍 Buscar canción…")
         self.search.setClearButtonEnabled(True)
+        # F1-10: la búsqueda cede sitio a los menús en ventanas estrechas (fit_corner pone 150/210/260 según el ancho)
         self.search.setFixedWidth(210)
         self._search_timer = QTimer(self)   # se busca un instante después de dejar de escribir (no letra por letra)
         self._search_timer.setSingleShot(True)
@@ -170,6 +182,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.kofi_btn = self.make_kofi_button("Apoyar")   # ☕ apoyar el programa en Ko-fi
         cwl.addWidget(self.kofi_btn)
         cwl.addWidget(self.search)
+        cwl.addSpacing(8)   # F1-10: que la casilla no se pegue a la búsqueda
         cwl.addWidget(self.chk_sub)
 
         self.pend_lbl = QLabel("")
@@ -186,10 +199,25 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             a, b = self._sel_text, self._sb_msg
             return f"{a}   ·   {b}" if a and b else (a or b)
 
+        def fitted(text):
+            """F1-08: el aviso se recorta con «…» al sitio libre (hasta el primer control de la derecha − 12 px) en
+            vez de cortarse a media letra; el texto completo queda en el tooltip de la barra."""
+            sb = self._sb
+            right = sb.width() - 12
+            for w_ in (self.pend_lbl, getattr(self, "player_bar", None)):
+                if w_ is not None and w_.isVisible() and w_.parent() is sb and w_.width() > 0:
+                    right = min(right, w_.x() - 2)
+            avail = right - 6 - 12
+            shown = sb.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, avail) if avail > 20 else text
+            # el texto entero sale como tooltip SOLO sobre la zona del aviso (GeometryWatch tip=…), no sobre el reproductor
+            self._sb_tip = (text if shown != text else "", QRect(0, 0, max(0, right), sb.height()))
+            self._sb_shown = (shown, text)
+            return shown
+
         def put(t):
             self._sb_busy = True
             try:
-                _show_msg(compose(), t)
+                _show_msg(fitted(compose()), t)
             finally:
                 self._sb_busy = False
 
@@ -215,6 +243,13 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             if self._sel_text:
                 put(0)
         self._sb.showMessage = show_msg
+        _cur_msg = self._sb.currentMessage
+        self._sb_shown, self._sb_tip = ("", ""), ("", QRect())
+
+        def current_message():   # F1-08: quien lee el aviso (pruebas, modo celular) recibe el texto completo, no el recortado
+            m = _cur_msg()
+            return self._sb_shown[1] if m and m == self._sb_shown[0] else m
+        self._sb.currentMessage = current_message
         self._sb.messageChanged.connect(on_msg_changed)
         self._sb_refresh = refresh
         self.statusBar().addPermanentWidget(self.pend_lbl)
@@ -293,7 +328,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             le = QLineEdit()
             le.textEdited.connect(lambda _, key=k: (self.edited.add(key), self.update_dirty()))
             self.inputs[k] = le
-            le.setPlaceholderText("-")     # sin canción seleccionada: solo una línea, se rellena al elegir una
+            le.setPlaceholderText("—")     # sin canción seleccionada: solo una línea, se rellena al elegir una
             le.setEnabled(False)
             lb = QLabel(n)
             self.field_widgets[k] = (lb, le)
@@ -323,6 +358,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
                 tbl.addWidget(chip, r_, c_)
         for c_ in range(5):
             tbl.setColumnStretch(c_, 1)
+        ChipLabel.link(self.tech.values())   # F1-12: o todos con iconito o ninguno
         self.key_cache, self.key_worker = {}, None
         self.fill_tech([])
         tb_l.addWidget(chips_w, 1)
@@ -363,23 +399,33 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         grid.setRowStretch(7, 1)          # el espacio que sobra va abajo, no entre las etiquetas y los campos
 
         # ---------- letra (oculta; se muestra con el botón «📝 Letra»)
-        self.lyr_box = QGroupBox("Letra")
+        # F1-11: sin título propio (la pestaña «Letra» ya lo dice) y sin el hueco de arriba que dejaba el título
+        self.lyr_box = QGroupBox()
+        self.lyr_box.setStyleSheet("QGroupBox { margin-top: 0px; }")
         lv = QVBoxLayout(self.lyr_box)
         self.lyr_status = QLabel("")
+        self.lyr_status.setWordWrap(True)
+        self.lyr_status_ic = QLabel()          # ✔ / ✘ / ✎ dibujados (14 px, gris) en vez de símbolos de texto
+        self.lyr_status_ic.setFixedSize(14, 14)
+        self.lyr_status_ic.hide()
+        lyr_st_row = QHBoxLayout()
+        lyr_st_row.setSpacing(6)
+        lyr_st_row.addWidget(self.lyr_status_ic, 0, Qt.AlignmentFlag.AlignVCenter)
+        lyr_st_row.addWidget(self.lyr_status, 1)
         self.lyrics = QPlainTextEdit()
         self.lyrics.textChanged.connect(self.on_lyrics_edit)
-        lv.addWidget(self.lyr_status)
-        lv.addWidget(self.lyrics)
+        lv.addLayout(lyr_st_row)
+        lv.addWidget(self.lyrics, 1)
         self.btn_lyr = QPushButton("🔎 Buscar letra (sincronizada)")
         self.btn_lyr.setToolTip("Busca en LRCLIB; si no está, en NetEase y lyrics.ovh. Reintenta solo si falla la conexión.")
         self.btn_lyr.clicked.connect(self.run_lyrics)
         lv.addWidget(self.btn_lyr)
         lyr_row = QHBoxLayout()
         lyr_row.setSpacing(6)
-        self.btn_lyr_web = QPushButton("🌐 Buscar en musica.com")
+        self.btn_lyr_web = QPushButton("🌐 musica.com")   # F1-11: textos cortos (antes «Buscar en musica.co» cortado)
         self.btn_lyr_web.setToolTip("Abre la letra de esta canción en musica.com (copia la letra y pulsa «Pegar letra»)")
         self.btn_lyr_web.clicked.connect(lambda: self.lyrics_web("musica"))
-        self.btn_lyr_paste = QPushButton("📋 Pegar letra")
+        self.btn_lyr_paste = QPushButton("📋 Pegar")
         self.btn_lyr_paste.setToolTip("Pone como letra lo que copiaste (limpia espacios y líneas sobrantes)")
         self.btn_lyr_paste.clicked.connect(self.paste_lyrics)
         for b_ in (self.btn_lyr_web, self.btn_lyr_paste):
@@ -425,7 +471,8 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(fn)
             navbar.addWidget(b)
-        self.path_lbl = QLabel("")
+        # F1-09: la ruta se recorta con «…» al ancho real que tenga (y otra vez al cambiar de tamaño la ventana)
+        self.path_lbl = ElidedLabel("", Qt.TextElideMode.ElideMiddle)
         self.path_lbl.setObjectName("hint")
         self.path_lbl.setProperty("no_i18n", True)   # muestra la ruta de la carpeta: nombres de la usuaria, no se traducen
         self.path_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -545,9 +592,14 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         cover_box.setMinimumHeight(COVER + 14 + 22 + 22)   # no se puede encoger hasta tapar la portada
         self.cover_box, self.cover_px, self._cover_src = cover_box, COVER, None
 
-        ai_box = QGroupBox("Reconocer géneros con IA")
+        # F1-11: el título ya no flota sobre el marco: va dentro como texto gris (la pestaña dice «Géneros»)
+        ai_box = QGroupBox()
+        ai_box.setStyleSheet("QGroupBox { margin-top: 0px; }")
         self.ai_box = ai_box
         av = QVBoxLayout(ai_box)
+        self.ai_hint = QLabel("Reconocer géneros con IA")
+        self.ai_hint.setObjectName("hint")
+        av.addWidget(self.ai_hint)
         self.ai_cfg = QWidget()
         ai = QFormLayout(self.ai_cfg)
         ai.setContentsMargins(0, 0, 0, 0)
@@ -598,13 +650,14 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
 
         ai_scroll = QScrollArea()
         ai_scroll.setWidgetResizable(True)
+        ai_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # F1-11: nunca barra de lado
         ai_scroll.setFrameShape(QFrame.Shape.NoFrame)
         ai_scroll.setMinimumHeight(180)
         ai_scroll.setWidget(ai_box)
         # parte baja de la columna derecha: pestañas Géneros / Letra
         rightlow = QWidget()
         rv = QVBoxLayout(rightlow)
-        rv.setContentsMargins(4, 0, 0, 0)
+        rv.setContentsMargins(4, 0, 4, 0)   # F1-11: mismo margen a la derecha que a la izquierda
         self.rightlow_lay = rv   # abajo deja sitio al botón redondo (☰) para que no tape «Poner» ni «Pegar»
         rv.setSpacing(4)
         tabs_row = QHBoxLayout()
@@ -794,6 +847,10 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             QTimer.singleShot(300, lambda: self.set_player_style("classic", first=True))
         self.statusBar().addPermanentWidget(self.player_bar)   # reproductor en la línea de estado, a la derecha
         self.statusBar().setSizeGripEnabled(False)
+        # F1-08: al cambiar el sitio libre (ventana, aviso de cambios sin guardar, reproductor) se vuelve a recortar
+        self._sb_watch = GeometryWatch(lambda: self._sb_refresh() if (self._sel_text or self._sb_msg) else None,
+                                       self.statusBar(), self.pend_lbl, self.player_bar,
+                                       tip=lambda pos: self._sb_tip if self._sb_tip[0] and self._sb_tip[1].contains(pos) else None)
         self.wide_viz = WideViz(self.statusBar(), self.viz)
         self.statusBar().showMessage("Arrastra carpetas o canciones sobre otra carpeta. Doble clic en una canción para reproducirla.")
         self.build_menus()
@@ -825,6 +882,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         f = lbl.font()
         f.setBold(True)
         lbl.setFont(f)
+        lbl.setContentsMargins(8, 2, 0, 0)   # F1-20: alineada con el marco del árbol (antes pegada al borde, x = 3)
         v.addWidget(lbl)
         v.addWidget(tree)
         if not hasattr(self, "pane_titles"):
@@ -1148,9 +1206,62 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             t.timeout.connect(self.adapt_size)
         t.start()
 
+    def fit_corner(self):
+        """F1-10: con la ventana estrecha la esquina de la barra de menús (búsqueda + «Incluir subcarpetas») ocupa
+        menos, para que no desaparezcan menús («Fuente de etiquetas», «Ajustes», «Ayuda») tras el «»»."""
+        if not all(hasattr(self, a) for a in ("chk_sub", "search", "_corner")):
+            return   # todavía construyendo la ventana
+        mb = self.menuBar()
+        W = self.width()
+        # tope según el ancho de la ventana (150/210/260 y casilla solo con icono por debajo de 1200 px)…
+        # (casilla solo icono, ancho de la búsqueda, «Apoyar» solo icono): el último escalón, solo si hace falta
+        opts = [(False, 260, False), (False, 210, False), (False, 150, False), (True, 150, False), (True, 150, True)]
+        opts = opts[0 if W >= 1600 else (1 if W >= 1200 else 3):]
+        kofi = getattr(self, "kofi_btn", None)
+        # …y si con ese tope aún no caben todos los menús (ruso, aviso de actualización visible), un escalón menos
+        try:
+            self._corner.layout().invalidate()   # medidas al día (aviso recién mostrado, idioma nuevo)
+            fm = self.chk_sub.fontMetrics()
+            cur_chk = self.chk_sub.sizeHint().width()
+            rest = self._corner.sizeHint().width() - self.search.width() - cur_chk
+            kofi_txt = (kofi.fontMetrics().horizontalAdvance(kofi.text()) + 6) if kofi is not None else 0
+            if kofi is not None and kofi.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly:
+                rest += kofi_txt   # medir como si «Apoyar» llevara texto
+            items = mb.sizeHint().width() - self._corner.sizeHint().width()
+            free = mb.width() - items - 12
+            text_w = 16 + 8 + fm.horizontalAdvance(T("Incluir subcarpetas")) + 6
+            icon_w = 16 + 8 + 16 + 6
+            for compact, sw, kofi_icon in opts:
+                if rest + sw + (icon_w if compact else text_w) - (kofi_txt if kofi_icon else 0) <= free:
+                    break
+        except Exception:
+            compact, sw, kofi_icon = opts[-1]
+        state = (compact, sw, kofi_icon)
+        if getattr(self, "_corner_state", None) != state:
+            self._corner_state = state
+            self.search.setFixedWidth(sw)
+            if kofi is not None:   # ventana muy estrecha (aviso de actualización, ruso): «Apoyar» queda solo con su icono
+                kofi.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if kofi_icon
+                                        else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            if compact:   # solo la casilla con el icono de capas; el texto pasa al tooltip
+                self.chk_sub.setText("")
+                self.chk_sub.setIcon(icons.vicon("layers"))
+                self.chk_sub.setToolTip("Incluir subcarpetas")
+            else:
+                self.chk_sub.setIcon(QIcon())
+                self.chk_sub.setToolTip("")
+                self.chk_sub.setText("Incluir subcarpetas")
+        elif self._corner.width() == self._corner.sizeHint().width():
+            return   # nada que recolocar (así no se repite en cada redimensionado)
+        self._corner.adjustSize()
+        # la barra de menús solo recoloca la esquina al cambiar de tamaño: se lo pedimos
+        from PyQt6.QtGui import QResizeEvent
+        QApplication.postEvent(mb, QResizeEvent(mb.size(), mb.size()))
+
     def adapt_size(self):
         """Pantallas grandes: la columna de la portada, la portada y la barra de progreso crecen con la ventana.
         Hasta ~1650 px de ancho todo queda exactamente como siempre."""
+        self.fit_corner()
         if not hasattr(self, "cover_box"):
             return
         W, H = self.width(), self.height()
@@ -1425,6 +1536,10 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         a.addAction(self.act("📋 Registro de errores…", self.open_error_log,
                              "Abre el archivo donde el programa anota los fallos (útil para enviarlo si algo no funciona)"))
         mb.setCornerWidget(self._corner, Qt.Corner.TopRightCorner)
+        ext = mb.findChild(QToolButton, "qt_menubar_ext_button")   # F1-10: «»» de menús ocultos bien visible
+        if ext is not None:
+            ext.setIcon(icons.vicon("more"))
+            ext.setToolTip("Más menús")
         self.apply_field_visibility()   # aplica también el modo sencillo (necesita los menús ya creados)
         i18n.set_lang(str(self.cfg.value("lang", "es")))
         self.set_view_mode(str(self.cfg.value("view_mode", "icons") or "icons"), save=False)

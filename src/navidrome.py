@@ -215,7 +215,7 @@ class NavidromeDialog(QDialog):
         self.workers = set()
         migrate_secrets(self.cfg)
         self.setWindowTitle("Navidrome")
-        self.resize(940, 660)
+        self.resize(940, 480)   # antes 660: la pestaña Conexión quedaba con ~270 px vacíos (Qt respeta el mínimo)
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 16, 18, 14)
         v.setSpacing(10)

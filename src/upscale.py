@@ -2,7 +2,7 @@
 El motor (unos 45 MB) se descarga solo la primera vez que se usa."""
 import os, sys, hashlib, zipfile, tempfile, subprocess, urllib.request, shutil
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QStandardPaths, QByteArray, QBuffer, QIODevice
-from PyQt6.QtGui import QPixmap, QImage
+from PyQt6.QtGui import QPixmap, QImage, QPalette
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QProgressBar,
                              QCheckBox, QFrame, QSizePolicy)
 from i18n import tr as T
@@ -122,13 +122,22 @@ class Preview(QLabel):
         self.setFixedSize(300, 300)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setObjectName("cover")
+        self.setWordWrap(True)
         self.setText(title)
 
     def show_img(self, img):
         if img is None or img.isNull():
             return
-        self.setPixmap(QPixmap.fromImage(img).scaled(300, 300, Qt.AspectRatioMode.KeepAspectRatio,
-                                                      Qt.TransformationMode.SmoothTransformation))
+        # 2 px menos que el recuadro y con las esquinas redondeadas: «Antes» y «Después» con el mismo marco
+        pm = QPixmap.fromImage(img).scaled(298, 298, Qt.AspectRatioMode.KeepAspectRatio,
+                                           Qt.TransformationMode.SmoothTransformation)
+        try:
+            from core import rounded_pm
+            pm = rounded_pm(pm, 13)
+        except Exception:
+            pass
+        self.setStyleSheet("")
+        self.setPixmap(pm)
 
 
 class UpscaleDialog(QDialog):
@@ -147,11 +156,17 @@ class UpscaleDialog(QDialog):
         info.setWordWrap(True)
         v.addWidget(info)
         row = QHBoxLayout()
-        self.before, self.after = Preview(T("Antes")), Preview(T("Después"))
+        self.before, self.after = Preview(T("Antes")), Preview(T("La portada mejorada aparecerá aquí"))
+        self.after.setStyleSheet("QLabel { color: %s; padding: 24px; }"
+                                 % self.palette().color(QPalette.ColorRole.PlaceholderText).name())
         self.before.show_img(src)
         cb, ca = QVBoxLayout(), QVBoxLayout()
         self.lb_before = QLabel(f"{T('Antes')}: {src.width()}×{src.height()} px")
-        self.lb_after = QLabel(T("Después") + ": —")
+        self.lb_after = QLabel("")   # «Después: 1200×1200 px» solo cuando exista (antes repetía «Después»)
+        sp = self.lb_after.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        self.lb_after.setSizePolicy(sp)
+        self.lb_after.hide()
         for lay, w, lb in ((cb, self.before, self.lb_before), (ca, self.after, self.lb_after)):
             lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lay.addWidget(w)
@@ -185,9 +200,9 @@ class UpscaleDialog(QDialog):
         v.addWidget(self.status)
         br = QHBoxLayout()
         self.go = QPushButton("✨ Mejorar")
+        self.go.setObjectName("accent")   # al abrir, lo principal es «Mejorar»; con resultado pasa a «Usar esta portada»
         self.go.clicked.connect(self.start)
         self.use = QPushButton("✔ Usar esta portada")
-        self.use.setObjectName("accent")
         self.use.setEnabled(False)
         self.use.clicked.connect(self.apply)
         close = QPushButton("Cerrar")
@@ -267,8 +282,25 @@ class UpscaleDialog(QDialog):
         self.result = img
         self.after.show_img(img)
         self.lb_after.setText(f"{T('Después')}: {img.width()}×{img.height()} px")
+        self.lb_after.show()
         self.use.setEnabled(True)
+        self.move_accent(self.use, self.go)
         self.status.setText(T("Listo. Compara y pulsa «Usar esta portada» si te gusta."))
+
+    def move_accent(self, to, frm):
+        """Pasa el color de acción principal de un botón a otro (y el icono en blanco con él)."""
+        try:
+            import icons
+            for b, name in ((frm, ""), (to, "accent")):
+                b.setObjectName(name)
+                b.style().unpolish(b)
+                b.style().polish(b)
+                kind = {self.go: "sparkle", self.use: "check"}.get(b)
+                if kind:
+                    b.setIcon(icons.vicon(kind, "white" if name else None))
+                b.update()
+        except Exception:
+            pass
 
     def apply(self):
         if self.result is None:

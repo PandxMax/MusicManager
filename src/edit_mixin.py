@@ -237,7 +237,7 @@ class EditMixin:
             if le.text() != txt or not same:
                 le.setText(txt)
                 le.setCursorPosition(0)   # que se vea el principio del texto, no el final
-            le.setPlaceholderText("‹varios valores›" if multi else ("" if paths else "-"))
+            le.setPlaceholderText("‹varios valores›" if multi else ("" if paths else "—"))
             le.setEnabled(bool(paths))
         self._multi_keys = multi_keys
         self.update_clear_actions()
@@ -310,6 +310,7 @@ class EditMixin:
                  "dur": "Duración", "mode": "Modo", "size": "Tamaño", "ch": "Canales", "key": "Tonalidad"}
         if not paths:
             for k, chip in self.tech.items():
+                self._chip_multi(chip, False)
                 chip.set_full(f"{icons_[k]} —", T(names[k]))
             return
         if len(paths) == 1:
@@ -327,18 +328,52 @@ class EditMixin:
         for k, chip in self.tech.items():
             if k == "key":
                 continue
-            vs = {i.get(k, "—") for i in infos}
-            v = T(next(iter(vs))) if len(vs) == 1 else T("‹varios›")
+            vs = {i.get(k, "—") or "—" for i in infos}
+            v = T(next(iter(vs))) if len(vs) == 1 else self._varios()
+            self._chip_multi(chip, len(vs) > 1)
             tip = infos[0].get("enc_full", "") if (k == "enc" and len(infos) == 1) else ""
             chip.set_full(f"{icons_[k]} {v}", f"{T(names[k])}: {tip or v}")
         self.fill_key(paths)
+
+    def set_lyr_status(self, text):
+        """F1-11: estado de la letra con un icono dibujado gris de 14 px delante (✔ / ✘ / ✎ ya no son letras)."""
+        self._lyr_raw = text   # en español: set_language lo vuelve a poner al cambiar de idioma (la etiqueta lleva no_i18n)
+        kind = {"✔": "check", "✘": "close", "✎": "edit"}.get(text[:1]) if text else None
+        # se traduce la frase entera (con su símbolo, como hasta ahora) y luego se quita el símbolo del principio
+        shown = T(text) if text else ""
+        if kind and shown[:1] == text[:1]:
+            shown = shown[1:].lstrip()
+        lbl = self.lyr_status
+        lbl.setProperty("no_i18n", True)   # ya va traducida (y sin el símbolo no casaría con su fila)
+        lbl.setText(shown)
+        ic = getattr(self, "lyr_status_ic", None)
+        if ic is not None:
+            if kind:
+                col = QApplication.palette().color(QPalette.ColorRole.PlaceholderText)
+                ic.setPixmap(icons.vicon(kind, col.name()).pixmap(14, 14))
+            ic.setVisible(bool(kind))
+
+    @staticmethod
+    def _varios():
+        """F1-12: «varios» de los chips, ya en el idioma actual. Sin fila en i18n_more a propósito: una fila suelta
+        «varios» la aplicaría el gancho global a cualquier etiqueta que dijera exactamente eso."""
+        return {"en": "multiple", "ru": "разные"}.get(i18n.CUR, "varios")
+
+    @staticmethod
+    def _chip_multi(chip, on):
+        """F1-12: «varios» (selección con valores distintos) en cursiva gris, igual que en los campos."""
+        if bool(chip.property("multi")) != on:
+            chip.setProperty("multi", on)
+            chip.style().unpolish(chip)
+            chip.style().polish(chip)
 
     def fill_key(self, paths):
         """Tonalidad: de la etiqueta si la tiene; si no, se estima analizando el audio (solo con una canción)."""
         import keydetect
         chip = self.tech["key"]
+        self._chip_multi(chip, len(paths) > 1)
         if len(paths) != 1:
-            chip.set_full("🎹 " + T("‹varios›") if len(paths) > 1 else "🎹 —", T("Tonalidad"))
+            chip.set_full("🎹 " + self._varios() if len(paths) > 1 else "🎹 —", T("Tonalidad"))
             return
         p = paths[0]
         tag = keydetect.read_tag(p)
@@ -393,7 +428,7 @@ class EditMixin:
             self.lyrics.setPlainText("")
             self.lyrics.setEnabled(False)
             self.lyrics.setPlaceholderText("")
-            self.lyr_status.setText("")
+            self.set_lyr_status("")
             self._loading = False
             return
         d = inspect_file(path)
@@ -425,15 +460,15 @@ class EditMixin:
             self.lyrics.setPlaceholderText("Escribe o pega la letra aquí…")
             self.lyrics.setPlainText(lyr)
             if "lyrics" in pend:
-                self.lyr_status.setText("✎ Letra nueva (pendiente de guardar): revísala antes de guardar")
+                self.set_lyr_status("✎ Letra nueva (pendiente de guardar): revísala antes de guardar")
             else:
-                self.lyr_status.setText(("✔ Esta canción ya tiene letra" + (" ⏱ sincronizada (con minutos)" if is_lrc(lyr) else ""))
-                                        if has_l else "✘ Esta canción no tiene letra")
+                self.set_lyr_status(("✔ Esta canción ya tiene letra" + (" ⏱ sincronizada (con minutos)" if is_lrc(lyr) else ""))
+                                    if has_l else "✘ Esta canción no tiene letra")
         else:
             self.lyrics.setEnabled(False)
             self.lyrics.setPlainText("")
             self.lyrics.setPlaceholderText("Selecciona UNA sola canción para ver o editar su letra.")
-            self.lyr_status.setText("")
+            self.set_lyr_status("")
         dims = f"Portada: {pm.width()}×{pm.height()} px · {len(data) // 1024} KB" if data and not pm.isNull() else ""
         if data and not pm.isNull():
             kind = "PNG" if data[:4] == b"\x89PNG" else ("JPEG" if data[:2] == b"\xff\xd8" else "IMG")
@@ -1189,8 +1224,8 @@ class EditMixin:
                    getattr(self, "btn_chat", None)):
             if w_ is not None:
                 w_.setVisible(not simple)
-        if getattr(self, "ai_box", None) is not None:
-            self.ai_box.setTitle("Poner género" if simple else "Reconocer géneros con IA")
+        if getattr(self, "ai_hint", None) is not None:   # F1-11: el título va dentro del marco
+            self.ai_hint.setText("Poner género" if simple else "Reconocer géneros con IA")
         for m_ in (getattr(self, "menu_tools", None), getattr(self, "menu_src", None)):
             if m_ is not None:
                 m_.menuAction().setVisible(not simple)

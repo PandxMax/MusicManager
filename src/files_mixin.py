@@ -281,12 +281,14 @@ class FilesMixin:
         dlg.setMinimumDuration(0)   # enseguida: así no se puede pulsar Ctrl+Z o Supr a mitad del trabajo
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
+        dlg.setMinimumWidth(380)   # F1-04: ancho fijo mínimo; el nombre se recorta por el medio y la ventana no salta
         n = len(items)
+        fm = QFontMetrics(dlg.font())
 
         def name_of(it):
             x = it[0] if isinstance(it, (tuple, list)) and it else it
             nm = os.path.basename(x) if isinstance(x, str) else ""
-            return nm if len(nm) <= 60 else nm[:57] + "…"
+            return fm.elidedText(nm, Qt.TextElideMode.ElideMiddle, 320) if nm else ""
 
         def on_step(i):   # «12 de 20 · Canción.mp3»: se ve que avanza y en qué va
             dlg.setValue(i)
@@ -870,7 +872,8 @@ class FilesMixin:
         dlg = QDialog(self)
         dlg.setWindowTitle(T("Quitar paréntesis"))
         scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        dlg.resize(min(1180, scr.width() - 60), min(540, scr.height() - 80))   # que quepa en pantallas pequeñas
+        dlg.resize(min(1180, scr.width() - 60),   # que quepa en pantallas pequeñas
+                   min(540, max(380, 300 + 34 * len(paths)), scr.height() - 80))   # pocas canciones: sin medio cuadro vacío
         v = QVBoxLayout(dlg)
         v.setContentsMargins(18, 16, 18, 14)
         v.setSpacing(10)
@@ -915,7 +918,7 @@ class FilesMixin:
         br.addStretch(1)
         go = QPushButton(T("🧹 Quitar paréntesis"))
         go.setObjectName("accent")
-        cancel = QPushButton(T("Cancelar"))
+        cancel = QPushButton(T("Cerrar"))   # no hay nada pendiente que descartar: «Cerrar», como en las demás herramientas
         br.addWidget(go)
         br.addWidget(cancel)
         v.addLayout(br)
@@ -981,8 +984,10 @@ class FilesMixin:
             n_f = sum(1 for x in plan if x[1])
             n_t = sum(1 for x in plan if x[2])
             n_a = sum(1 for x in plan if x[3])
-            status.setText((T(f"{len(plan)} de {len(paths)} canciones cambian · {n_f} nombres de archivo · {n_t} títulos · "
-                              f"{n_a} álbumes.")
+            status.setText((T(f"{len(plan)} de {len(paths)} {i18n.pick(len(paths), 'canción cambia', 'canciones cambian')}")
+                            + " · " + T(f"{n_f} {i18n.pick(n_f, 'nombre de archivo', 'nombres de archivo')}")   # F1-07
+                            + " · " + T(f"{n_t} {i18n.pick(n_t, 'título', 'títulos')}")
+                            + " · " + T(f"{n_a} {i18n.pick(n_a, 'álbum', 'álbumes')}") + "."
                             if plan else T("Ninguna de estas canciones tiene paréntesis ni numeración que quitar."))
                            + ("\n" + T(f"⚠ {clashes} archivo(s) no se renombran porque ya existe otro con ese nombre "
                                         f"(probablemente la misma canción repetida).") if clashes else ""))
@@ -1179,7 +1184,8 @@ class FilesMixin:
         md.setUrls([QUrl.fromLocalFile(p) for p in paths])
         QApplication.clipboard().setMimeData(md)
         self.statusBar().showMessage(
-            f"{len(paths)} elemento(s) {'cortado(s)' if mode == 'cut' else 'copiado(s)'}. "
+            f"{len(paths)} {i18n.pick(len(paths), 'elemento', 'elementos')} "   # F1-07
+            f"{i18n.pick(len(paths), 'cortado', 'cortados') if mode == 'cut' else i18n.pick(len(paths), 'copiado', 'copiados')}. "
             "Elige la carpeta de destino y pega (Ctrl+V).")
 
     def set_cut_marks(self, paths):

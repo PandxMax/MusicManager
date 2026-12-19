@@ -133,15 +133,41 @@ class ChipLabel(QLabel):
             text = text.split(" · ")[-1]
         return text
 
-    def _fit(self):
-        """Si no cabe entero: primero la forma corta, luego sin el iconito y, solo al final, con «…»."""
+    peers = None   # F1-12: chips del mismo grupo (link); si uno tiene que quitar su iconito, lo quitan todos
+
+    @staticmethod
+    def link(chips):
+        chips = list(chips)
+        for c in chips:
+            c.peers = chips
+
+    def _icon_fits(self):
+        """¿Cabe este chip con su iconito (entero o en forma corta)?"""
+        w = max(10, self.width() - 18)
+        fm = self.fontMetrics()
+        icon, _, rest = self._full.partition(" ")
+        if not (rest and not any(c.isalnum() for c in icon)):
+            return True   # sin iconito: no obliga a los demás
+        return min(fm.horizontalAdvance(self._full), fm.horizontalAdvance(icon + " " + self.shorten(rest))) <= w
+
+    def _fit(self, allow_icon=None):
+        """Si no cabe entero: primero la forma corta, luego sin el iconito y, solo al final, con «…».
+        Con grupo (link), el iconito se quita en TODOS a la vez: nunca uno sin icono entre los demás."""
+        if allow_icon is None and self.peers:
+            ok = all(c._icon_fits() for c in self.peers if c.isVisible() or c is self)
+            for c in self.peers:
+                c._fit(ok)
+            return
         w = max(10, self.width() - 18)
         fm = self.fontMetrics()
         full = self._full
         icon, _, rest = full.partition(" ")
         has_icon = bool(rest) and not any(c.isalnum() for c in icon)
         short_rest = self.shorten(rest) if has_icon else self.shorten(full)
-        for cand in (full, (icon + " " + short_rest) if has_icon else short_rest, short_rest):
+        cands = (full, (icon + " " + short_rest) if has_icon else short_rest, short_rest)
+        if allow_icon is False and has_icon:
+            cands = (rest, short_rest)
+        for cand in cands:
             if fm.horizontalAdvance(cand) <= w:
                 super().setText(cand)
                 return
@@ -204,6 +230,20 @@ class CoverChooser(QDialog):
         self.use()
 
 
+def tint_color(w):
+    """Color con el que se pinta un control del reproductor: su propio tinte (el de la portada, lo pone
+    tint_player) o, si no tiene, el color de acento de la paleta. El tinte se guarda en el propio control porque la
+    paleta de la barra no llega a los botones y el setStyleSheet de la barra se la devuelve."""
+    t = getattr(w, "tint", None)
+    return QColor(t) if t is not None else w.palette().color(QPalette.ColorRole.Highlight)
+
+
+def _set_tint(self, col):
+    """col = QColor/«#rrggbb» del tinte de la portada, o None para volver al color de acento."""
+    self.tint = QColor(col) if isinstance(col, QColor) or col else None
+    self.update()
+
+
 class SpinDisc(QWidget):
     """Disco que gira con la portada de la canción que suena."""
     def __init__(self, size=40):
@@ -245,15 +285,22 @@ class SpinDisc(QWidget):
         if self.pm is not None:
             p.drawPixmap(int(-self.pm.width() / 2), int(-self.pm.height() / 2), self.pm)
         else:
-            p.fillRect(QRectF(-r, -r, 2 * r, 2 * r), QColor("#2a2c3a"))
-            p.setPen(QColor("#555873"))
+            # sin portada: el color de las superficies del tema (en el tema claro ya no sale un círculo negro)
+            pal = self.palette()
+            p.fillRect(QRectF(-r, -r, 2 * r, 2 * r), pal.color(QPalette.ColorRole.ToolTipBase))   # = surface2
+            p.setPen(pal.color(QPalette.ColorRole.PlaceholderText))
             p.drawText(QRectF(-r, -r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, "♪")
         p.setClipping(False)
-        p.setPen(QPen(QColor(0, 0, 0, 120), 1.2))
+        ring = QColor(0, 0, 0, 120)
+        if self.pm is None:   # sin portada, borde suave del tema en lugar de negro
+            ring = QColor(self.palette().color(QPalette.ColorRole.PlaceholderText))
+            ring.setAlpha(110)
+        p.setPen(QPen(ring, 1.2))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPointF(0, 0), r - 1, r - 1)
-        p.setBrush(QColor("#111218"))
-        p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+        hole = self.palette().color(QPalette.ColorRole.Base) if self.pm is None else QColor("#111218")
+        p.setBrush(hole)
+        p.setPen(QPen(QColor(255, 255, 255, 90) if self.pm is not None else self.palette().color(QPalette.ColorRole.PlaceholderText), 1))
         p.drawEllipse(QPointF(0, 0), r * 0.17, r * 0.17)
 
 
@@ -306,6 +353,9 @@ class VolBox(QWidget):
 class VizBar(QWidget):
     """Cuadritos de fondo que bailan con la música; al parar, caen y desaparecen."""
     COLS, SQ, GAP = 32, 6, 2
+
+    tint = None
+    set_tint = _set_tint
 
     def __init__(self, pos_fn):
         super().__init__()
@@ -383,7 +433,7 @@ class VizBar(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        base = self.palette().color(QPalette.ColorRole.Highlight)
+        base = tint_color(self)
         bottom = self.height() - 2
         p.setPen(Qt.PenStyle.NoPen)
         for c, v in enumerate(self.lvl):
@@ -400,6 +450,9 @@ class WideViz(QWidget):
     """Barra inferior con cuadritos a todo lo ancho que bailan al ritmo de la canción (en espejo: graves al centro).
     Se dibuja detrás de los mensajes de la barra de estado, que se pintan encima para que se sigan leyendo."""
     SQ, GAP = 7, 3
+
+    tint = None
+    set_tint = _set_tint
 
     def __init__(self, status_bar, src_viz):
         super().__init__(status_bar)
@@ -467,7 +520,7 @@ class WideViz(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        base = self.palette().color(QPalette.ColorRole.Highlight)
+        base = tint_color(self)
         hi = base.lighter(160)
         cell = self.SQ + self.GAP
         n, rows = self.cols(), self.rows()
@@ -631,6 +684,9 @@ class ClickSlider(QSlider):
 
 class PlayButton(QPushButton):
     """Botón de reproducir/pausa dibujado a mano: círculo con degradado y brillo al pasar el ratón."""
+    tint = None
+    set_tint = _set_tint
+
     def __init__(self):
         super().__init__()
         self.setFixedSize(36, 36)
@@ -647,7 +703,7 @@ class PlayButton(QPushButton):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        base = self.palette().color(QPalette.ColorRole.Highlight)
+        base = tint_color(self)
         full = QRectF(self.rect())
         if self.underMouse() and self.isEnabled():
             p.setPen(Qt.PenStyle.NoPen)
@@ -675,6 +731,9 @@ class PlayButton(QPushButton):
 class GlyphButton(QPushButton):
     """Botones del reproductor dibujados a mano (anterior, siguiente, detener, lista) con el color del programa,
     para que cambien junto con el botón de reproducir."""
+    tint = None
+    set_tint = _set_tint
+
     def __init__(self, kind, size=30):
         super().__init__()
         self.kind = kind
@@ -683,10 +742,16 @@ class GlyphButton(QPushButton):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setFlat(True)
 
+    def set_kind(self, kind):
+        """Cambia el dibujo (por ejemplo el altavoz vol0…vol3 según el volumen)."""
+        if kind != self.kind:
+            self.kind = kind
+            self.update()
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        base = self.palette().color(QPalette.ColorRole.Highlight)
+        base = tint_color(self)
         full = QRectF(self.rect())
         on = self.isEnabled()
         if self.underMouse() and on:
@@ -1915,5 +1980,76 @@ class HangWatch(QObject):
         try:
             self.fh.cancel_dump_traceback_later()   # la ventana sigue viva: se aplaza el volcado otros 6 s
             self.fh.dump_traceback_later(6, repeat=False, file=self.fileobj)
+        except Exception:
+            pass
+
+
+class ElidedLabel(QLabel):
+    """F1-09/F1-19: etiqueta de una línea que recorta su texto con «…» al ancho que tenga EN CADA MOMENTO (vuelve a
+    recortar al cambiar de tamaño, sin mínimo fijo) y pone el texto completo como tooltip solo cuando no cabe.
+    El texto que recibe ya debe venir traducido: lleva no_i18n (suele mostrar rutas y nombres de la usuaria)."""
+    def __init__(self, text="", mode=Qt.TextElideMode.ElideMiddle, parent=None):
+        super().__init__(parent)
+        self.setProperty("no_i18n", True)
+        self.setTextFormat(Qt.TextFormat.PlainText)   # un nombre de archivo con «<» no debe leerse como HTML
+        self._full, self._mode, self._tip = "", mode, False
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(1)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = text or ""
+        self._refit()
+
+    def fullText(self):
+        return self._full
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._refit()
+
+    def _refit(self):
+        w = self.contentsRect().width() - 2
+        shown = self.fontMetrics().elidedText(self._full, self._mode, w) if w > 8 else self._full
+        if shown != self.text():
+            super().setText(shown)
+        cut = shown != self._full
+        if cut or self._tip:
+            self.setToolTip(self._full if cut else "")
+            self._tip = cut
+
+
+class GeometryWatch(QObject):
+    """F1-08: llama a fn (una vez por vuelta del bucle) cuando alguno de los controles cambia de tamaño, se mueve, se
+    muestra o se oculta. Sirve para volver a recortar textos que dependen del sitio libre.
+    tip (opcional): tip(pos) → (texto, QRect) o None; da el tooltip del PRIMER control solo en esa zona (la barra de
+    estado no tiene un QLabel propio: así el aviso recortado enseña su texto entero sin que salga sobre el reproductor)."""
+    def __init__(self, fn, *widgets, tip=None):
+        super().__init__(widgets[0] if widgets else None)
+        self.fn, self._queued, self.tip = fn, False, tip
+        self._tip_w = widgets[0] if widgets else None
+        for w_ in widgets:
+            if w_ is not None:
+                w_.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if self.tip is not None and obj is self._tip_w and ev.type() == QEvent.Type.ToolTip:
+            try:
+                got = self.tip(ev.pos())
+            except Exception:
+                got = None
+            if got:
+                QToolTip.showText(ev.globalPos(), got[0], obj, got[1])
+                return True
+            return False
+        if ev.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show, QEvent.Type.Hide) and not self._queued:
+            self._queued = True
+            QTimer.singleShot(0, self._run)
+        return False
+
+    def _run(self):
+        self._queued = False
+        try:
+            self.fn()
         except Exception:
             pass

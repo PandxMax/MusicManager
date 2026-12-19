@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
                              QTreeWidget, QTreeWidgetItem, QProgressBar, QMessageBox, QFileDialog, QApplication,
                              QGridLayout, QLineEdit)
 from i18n import tr as T
+from i18n import pick   # F1-07
 
 BAD = r'<>:"/\|?*'
 FIELDS = [
@@ -231,6 +232,7 @@ class FoldersByDialog(QDialog):
             fr.addWidget(QLabel(T("Carpeta:")))
             self.folder_le = QLineEdit(folder)
             self.folder_le.setReadOnly(True)
+            self.folder_le.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # solo lectura: no recibe el foco al abrir (sin borde morado)
             fr.addWidget(self.folder_le, 1)
             pick = QPushButton(T("Elegir otra…"))
             pick.clicked.connect(self.pick_folder)
@@ -261,6 +263,7 @@ class FoldersByDialog(QDialog):
         wr.addWidget(QLabel(T("Dónde crearlas:")))
         self.base_le = QLineEdit(self.base)
         self.base_le.setReadOnly(True)
+        self.base_le.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         wr.addWidget(self.base_le, 1)
         chg = QPushButton(T("Cambiar…"))
         chg.clicked.connect(self.pick_base)
@@ -420,7 +423,8 @@ class FoldersByDialog(QDialog):
         finally:
             QApplication.restoreOverrideCursor()
         folders = len({os.path.dirname(d) for _, d in self.plan})
-        msg = T(f"{len(self.plan)} de {len(self.paths)} canciones irán a {folders} carpeta(s).")
+        msg = (T(f"{len(self.plan)} de {len(self.paths)} {pick(len(self.paths), 'canción', 'canciones')}") + " "
+               + T(f"{pick(len(self.plan), 'irá', 'irán')} a {folders} {pick(folders, 'carpeta', 'carpetas')}."))
         if skipped:
             msg += " " + T(f"{skipped} se quedan donde están (les falta el dato).")
         self.status.setText(msg)

@@ -44,13 +44,60 @@ class TreeMixin:
         ents += [("📌 " + (os.path.basename(p) or p), p) for p in self.pinned() if os.path.isdir(p)]
         return ents
 
+    def root_badge_icon(self, glyph):
+        """F1-20: icono de carpeta con una marca dibujada abajo a la derecha (chincheta = fijada, nota = Música), en
+        vez de «📌 »/«🎵 » como texto delante del nombre (salían detrás del icono amarillo). La marca va sobre un
+        círculo del color de fondo para que se siga viendo en la fila elegida (fondo morado)."""
+        pal = QApplication.palette()
+        bg, fg = pal.color(QPalette.ColorRole.Base), pal.color(QPalette.ColorRole.Highlight)
+        ic = QIcon()
+        for sz in (16, 20, 24, 32):
+            pm = self.folder_icon.pixmap(sz, sz)
+            if pm.isNull():
+                continue
+            pm = pm.copy()
+            dpr = pm.devicePixelRatio() or 1.0
+            lw, lh = pm.width() / dpr, pm.height() / dpr   # tamaño lógico real (puede no ser el pedido)
+            s = min(lw, lh) * 0.62
+            r = QRectF(lw - s, lh - s, s, s)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bg)
+            p.drawEllipse(r)
+            p.end()
+            p = QPainter(pm)
+            icons.draw_glyph(p, glyph, r.adjusted(s * 0.12, s * 0.12, -s * 0.12, -s * 0.12), fg)
+            p.end()
+            pm.setDevicePixelRatio(dpr)
+            for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected, QIcon.Mode.Active):
+                ic.addPixmap(pm, mode)
+        return ic if not ic.isNull() else self.folder_icon
+
     def build_trees(self):
         ents = [(n, p, "main") for n, p in main_folders()]
         ents += [("📌 " + (os.path.basename(p) or p), p, "pinned")
                  for p in self.pinned() if os.path.isdir(p)]
         self.protected = {os.path.normcase(os.path.normpath(p)) for _, p, _ in ents}
+        # F1-20: «📌 »/«🎵 » dejan de ser texto: se quitan del nombre y pasan a ser una marca dibujada en el icono
+        marks = {"📌": "pin", "🎵": "note"}
+        badge, clean = {}, []
+        for n, p, kind in ents:
+            head, _, rest = n.partition(" ")
+            if head in marks and rest:
+                badge[p] = marks[head]
+                n = rest
+            clean.append((n, p, kind))
+        ents = clean
         self.tree2.build(ents)
         self.tree.build(ents)
+        icons_ = {g: self.root_badge_icon(g) for g in set(badge.values())}
+        for t in (self.tree, self.tree2):
+            for i in range(t.topLevelItemCount()):
+                it = t.topLevelItem(i)
+                g = badge.get(it.data(0, PATH_ROLE))
+                if g:
+                    it.setIcon(0, icons_[g])
         self.active_tree = self.tree
         if self.tree.topLevelItemCount():
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
@@ -170,14 +217,21 @@ class TreeMixin:
         v = QVBoxLayout(bar)
         v.setContentsMargins(8, 6, 8, 6)
         v.setSpacing(5)
-        self.xfer_lbl = QLabel("")
-        self.xfer_lbl.setWordWrap(True)
-        # un nombre largo sin espacios («Bryan_Adams_Have_You_…mp3») no se puede partir y obligaba a toda la columna
-        # izquierda a ser igual de ancha (y la división ya no se podía mover): la etiqueta nunca impone su ancho
-        self.xfer_lbl.setMinimumWidth(10)
-        self.xfer_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.xfer_lbl.setTextFormat(Qt.TextFormat.RichText)
-        v.addWidget(self.xfer_lbl)
+        # F1-19: una línea por fila («De» / «A») y el nombre recortado por el medio con «…» al ancho que haya (antes
+        # se partía a media palabra: «…Really… / emastered.mp3»). Un nombre largo nunca impone su ancho a la columna.
+        g_ = QGridLayout()
+        g_.setContentsMargins(0, 0, 0, 0)
+        g_.setHorizontalSpacing(6)
+        g_.setVerticalSpacing(2)
+        self.xfer_head_de, self.xfer_head_a = QLabel(""), QLabel("")
+        self.xfer_lbl, self.xfer_lbl_a = ElidedLabel(""), ElidedLabel("")   # xfer_lbl = fila «De» (nombre de antes)
+        for r_, (h_, l_) in enumerate(((self.xfer_head_de, self.xfer_lbl), (self.xfer_head_a, self.xfer_lbl_a))):
+            h_.setTextFormat(Qt.TextFormat.RichText)
+            h_.setProperty("no_i18n", True)
+            g_.addWidget(h_, r_, 0)
+            g_.addWidget(l_, r_, 1)
+        g_.setColumnStretch(1, 1)
+        v.addLayout(g_)
         row = QHBoxLayout()
         row.setSpacing(6)
         self.xfer_swap = QPushButton("⇄ Invertir")
@@ -240,12 +294,12 @@ class TreeMixin:
         files = [p for p in self.selected_paths() if p and os.path.isfile(p)]
         if files and src_dir and self.current_dir and \
                 os.path.normcase(os.path.normpath(self.current_dir)) == os.path.normcase(os.path.normpath(src_dir)):
-            what = T(f"{len(files)} canción(es)") if len(files) > 1 else f"«{short_name(os.path.basename(files[0]))}»"
+            what = i18n.plural(len(files), "canción") if len(files) > 1 else f"«{os.path.basename(files[0])}»"
             return files, dst, what
         dirs = [d for d in src_tree.selected_dirs() if d]
         if dirs:
-            what = (f"📁 «{short_name(os.path.basename(dirs[0].rstrip(os.sep)) or dirs[0])}»" if len(dirs) == 1
-                    else T(f"{len(dirs)} carpetas"))
+            what = (f"«{os.path.basename(dirs[0].rstrip(os.sep)) or dirs[0]}»" if len(dirs) == 1   # F1-19: sin 📁
+                    else i18n.plural(len(dirs), "carpeta"))
             return dirs, dst, what
         return [], dst, ""
 
@@ -259,9 +313,15 @@ class TreeMixin:
             return
         srcs, dst, what = self.xfer_plan()
         dname = (os.path.basename(dst.rstrip(os.sep)) or dst) if dst else ""
-        de = html.escape(what) if what else f"<i>{html.escape(T('elige en «De»'))}</i>"
-        a = f"<b>{html.escape(short_name(dname))}</b>" if dname else f"<i>{html.escape(T('elige en «A»'))}</i>"
-        self.xfer_lbl.setText(f"<b>{html.escape(T('De'))}:</b> {de}<br><b>{html.escape(T('A'))}:</b> {a}")
+        # F1-19: cada fila en una línea; el nombre se recorta por el medio (ElidedLabel) y entero en el tooltip
+        self.xfer_head_de.setText(f"<b>{html.escape(T('De'))}:</b>")
+        self.xfer_head_a.setText(f"<b>{html.escape(T('A'))}:</b>")
+        for l_, txt_, empty_ in ((self.xfer_lbl, what, T('elige en «De»')), (self.xfer_lbl_a, dname, T('elige en «A»'))):
+            f_ = l_.font()
+            f_.setItalic(not txt_)
+            f_.setBold(bool(txt_) and l_ is self.xfer_lbl_a)   # el destino en negrita, como antes
+            l_.setFont(f_)
+            l_.setText(txt_ or empty_)
         ok = bool(srcs and dst)
         self.xfer_copy.setEnabled(ok)
         self.xfer_move.setEnabled(ok)

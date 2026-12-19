@@ -200,18 +200,51 @@ def unique_name(path, suffix=" (editada)"):
     return cand
 
 
+class MarkSlider(QSlider):
+    """Deslizador con una rayita (2×8 px) en el valor normal: con rangos asimétricos (Volumen −20…+12) el 0 no
+    está en el centro y sin la marca parecía que el volumen venía subido. No cambia el rango ni el valor."""
+    def __init__(self, mark=None):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.mark = mark
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        m = self.mark
+        if m is None or not (self.minimum() < m < self.maximum()) or self.value() == m:
+            return   # sin marca en los extremos, ni cuando el tirador ya está encima
+        try:
+            from PyQt6.QtWidgets import QStyle, QStyleOptionSlider
+            from PyQt6.QtGui import QPainter, QPalette
+            opt = QStyleOptionSlider()
+            self.initStyleOption(opt)
+            st = self.style()
+            gr = st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderGroove, self)
+            hd = st.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, self)
+            span = max(1, gr.width() - hd.width())
+            x = gr.x() + hd.width() // 2 + st.sliderPositionFromValue(self.minimum(), self.maximum(), m, span)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self.palette().color(QPalette.ColorRole.PlaceholderText))
+            cy = gr.center().y()
+            p.drawRoundedRect(x - 1, cy - 4, 2, 8, 1, 1)
+            p.end()
+        except Exception:
+            pass
+
+
 class Row:
     """Fila 'etiqueta + deslizador + valor' con doble clic para volver al valor normal."""
     def __init__(self, grid, r, label, lo, hi, default, scale=1, unit="", dec=0, tip=""):
         self.scale, self.unit, self.dec, self.default = scale, unit, dec, default
         self.lbl = QLabel(label)
-        self.s = QSlider(Qt.Orientation.Horizontal)
+        self.s = MarkSlider(int(default * scale))
         self.s.setRange(int(lo * scale), int(hi * scale))
         self.s.setValue(int(default * scale))
         self.s.setMinimumWidth(240)
         self.val = QLabel()
-        self.val.setMinimumWidth(70)
-        self.val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.val.setFixedWidth(56)   # columna de 56 px pegada a la barra (antes «0 dB» quedaba a 75 px de ella)
+        self.val.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.s.valueChanged.connect(self.upd)
         self.s.mouseDoubleClickEvent = lambda e: self.s.setValue(int(self.default * self.scale))
         if tip:
@@ -251,7 +284,7 @@ class FxDialog(QDialog):
         super().__init__(parent)
         self.path, self.offset, self.release, self.on_saved = path, offset, release, on_saved
         self.setWindowTitle("Ajustes de la canción")
-        self.resize(640, 560)
+        self.resize(700, 480)   # antes 640×560: ~150 px vacíos bajo los deslizadores
         self.worker = self.tmp = self.cur_dst = None
         self.pplayer = None
         self._paused_main = False   # se pausó el reproductor principal para oír la muestra (se reanuda al cerrar)
@@ -367,8 +400,7 @@ class FxDialog(QDialog):
         pr.addWidget(self.btn_prev)
         pr.addWidget(self.btn_pstop)
         pr.addStretch(1)
-        v.addLayout(pr)
-        br = QHBoxLayout()
+        br = pr   # un solo pie: [Escuchar][Parar] … [Reemplazar][Guardar como nueva (acento)][Cerrar]
         self.btn_new = QPushButton("💾 Guardar como canción nueva")
         self.btn_new.setObjectName("accent")
         self.btn_new.setToolTip("Crea un archivo nuevo «… (editada)» y deja el original intacto")
@@ -378,9 +410,8 @@ class FxDialog(QDialog):
         self.btn_rep.clicked.connect(lambda: self.save(True))
         close = QPushButton("Cerrar")
         close.clicked.connect(self.close)
-        br.addStretch(1)
-        br.addWidget(self.btn_new)
         br.addWidget(self.btn_rep)
+        br.addWidget(self.btn_new)
         br.addWidget(close)
         v.addLayout(br)
 

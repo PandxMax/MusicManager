@@ -13,10 +13,12 @@ from PyQt6.QtWidgets import (QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLay
                              QListWidgetItem, QFrame, QMenu, QSizePolicy, QLineEdit, QStyledItemDelegate, QStyle, QSlider, QApplication)
 import icons
 from i18n import tr as T
+from i18n import pick   # F1-07: «1 canción» / «3 canciones»
 
 M = 16          # margen transparente alrededor (para la sombra)
 RADIUS = 26     # esquinas redondeadas
 LRC_LINE = re.compile(r"\[(\d+):(\d+(?:[.:]\d+)?)\]")
+IDLE_T = "–:–"  # tiempos cuando no suena nada (F1-23)
 
 
 def fmt(ms):
@@ -209,6 +211,7 @@ class IconBtn(QPushButton):
     def __init__(self, kind, size=36, style="plain", pad=0.27, parent=None):
         super().__init__(parent)
         self.kind, self.style_, self.pad, self.active = kind, style, pad, False
+        self.dim = False   # F1-23: sin canción, los controles se ven apagados (siguen funcionando)
         self.glow = QColor(255, 255, 255)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -224,6 +227,11 @@ class IconBtn(QPushButton):
     def set_active(self, on):
         self.active = bool(on)
         self.update()
+
+    def set_dim(self, on):
+        if bool(on) != self.dim:
+            self.dim = bool(on)
+            self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -247,12 +255,14 @@ class IconBtn(QPushButton):
         elif self.style_ == "glass":   # botoncito discreto sobre la portada
             p.setBrush(QColor(0, 0, 0, 165 if hov else 105))
             p.drawEllipse(r)
-            col = QColor(255, 255, 255, 255 if hov else 225)
+            col = QColor(255, 255, 255, 255 if hov else (90 if self.dim else 225))
         else:
             if hov:
                 p.setBrush(QColor(255, 255, 255, 30))
                 p.drawEllipse(r)
             col = QColor(255, 255, 255) if (self.active or hov or self.kind in ("prev", "next")) else QColor(255, 255, 255, 165)
+            if self.dim and not hov:
+                col = QColor(255, 255, 255, 90)
             if self.active:
                 p.setBrush(QColor(255, 255, 255, 235))
                 p.drawEllipse(QPointF(r.center().x(), r.bottom() - 2.5), 2, 2)
@@ -277,6 +287,7 @@ class WaveSeek(QWidget):
         super().__init__(parent)
         self.levels, self.pos, self.dur = [], 0, 0
         self.drag, self.hover = None, None
+        self.empty = False   # F1-23: «Nada sonando»: onda plana y tenue, sin punto ni avance
         self.dense, self.accent = dense, QColor(255, 214, 90)
         if dense:   # barrita compacta: onda fina, lo escuchado de color y un punto donde va la canción
             self.BW, self.GAP = 2, 2
@@ -287,6 +298,14 @@ class WaveSeek(QWidget):
     def set_levels(self, lv):
         self.levels = list(lv or [])
         self.update()
+
+    def set_empty(self, on):
+        on = bool(on)
+        if on != self.empty:
+            self.empty = on
+            self.drag = None
+            self.setCursor(Qt.CursorShape.ArrowCursor if on else Qt.CursorShape.PointingHandCursor)
+            self.update()
 
     def set_pos(self, pos, dur):
         """Solo se repinta cuando el punto avanza al menos un píxel (no en cada aviso del reproductor)."""
@@ -312,6 +331,14 @@ class WaveSeek(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         n, x0, tw = self.geo()
+        if self.empty:   # sin canción: barritas bajas e iguales, todas tenues (no parece «escuchada entera»)
+            maxh = (self.height() - 2) if self.dense else (self.height() - 8)
+            bw = self.BW
+            p.setBrush(QColor(255, 255, 255, 50))
+            for i in range(n):
+                bh = max(2.0 if self.dense else 4.0, maxh * 0.18)
+                p.drawRoundedRect(QRectF(x0 + i * (bw + self.GAP), self.height() / 2.0 - bh / 2, bw, bh), bw / 2, bw / 2)
+            return
         lv = resample(self.levels, n)
         frac = self.drag if self.drag is not None else (self.pos / self.dur if self.dur else 0.0)
         hov = self.frac_at(self.hover) if self.hover is not None and self.drag is None else None
@@ -349,7 +376,7 @@ class WaveSeek(QWidget):
             p.drawEllipse(QPointF(fx, cy), 7.5, 7.5)
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton and self.dur:
+        if e.button() == Qt.MouseButton.LeftButton and self.dur and not self.empty:
             self.drag = self.frac_at(e.position().x())
             self.update()
 
@@ -485,8 +512,50 @@ class Panel(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 190))
+        p.setBrush(QColor(0, 0, 0, 225))   # F1-24: antes 190 (la portada se transparentaba detrás del texto)
         p.drawRoundedRect(QRectF(self.rect()), 18, 18)
+
+
+class GlyphIcon(QWidget):
+    """Icono dibujado suelto (por ejemplo el micrófono del estado «sin letra»)."""
+
+    def __init__(self, kind, size=32, alpha=120, parent=None):
+        super().__init__(parent)
+        self.kind, self.alpha = kind, alpha
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        icons.draw_glyph(p, self.kind, QRectF(self.rect()), QColor(255, 255, 255, self.alpha))
+
+
+class ElideLabel(QLabel):
+    """Una sola línea: si el texto no cabe se corta con «…» (el texto entero queda en el globito)."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setWordWrap(False)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = text or ""
+        self._elide()
+
+    def full_text(self):
+        return self._full
+
+    def _elide(self):
+        w = self.width() - self.contentsMargins().left() - self.contentsMargins().right()
+        shown = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, w)) if w > 20 else self._full
+        super().setText(shown)
+        self.setToolTip(self._full if shown != self._full else "")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
 
 
 KIND_R, KEY_R, TITLE_R, SUB_R, RIGHT_R, REP_R = (Qt.ItemDataRole.UserRole + i for i in range(6))
@@ -593,13 +662,10 @@ class RowDelegate(QStyledItemDelegate):
         r = QRectF(opt.rect).adjusted(2, 1, -4, -1)
         kind = idx.data(KIND_R)
         playing = kind == "song" and idx.data(KEY_R) == self.page.main.playing_path
-        if kind == "playall":   # fila de acción: se nota que es un botón
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 60 if opt.state & QStyle.StateFlag.State_MouseOver else 36))
-            p.drawRoundedRect(r, 12, 12)
+        # F1-25: el fondo resaltado es solo de la canción que suena; «Reproducir…» se distingue por su botón blanco
         if opt.state & QStyle.StateFlag.State_MouseOver or playing:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 34 if playing else 20))
+            p.setBrush(QColor(255, 255, 255, 40 if playing else 20))
             p.drawRoundedRect(r, 12, 12)
         ic = QRectF(r.left() + 5, r.center().y() - 21, 42, 42)
         pm = self.page.pix.get(idx.data(REP_R)) if idx.data(REP_R) else None
@@ -609,7 +675,17 @@ class RowDelegate(QStyledItemDelegate):
         else:
             path.addRoundedRect(ic, 8, 8)
         p.setPen(Qt.PenStyle.NoPen)
-        if pm is not None and not pm.isNull():
+        if kind == "playall":   # botón redondo blanco con el triángulo oscuro (como el Play grande)
+            hov = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+            cr = ic.adjusted(3, 3, -3, -3)
+            p.setBrush(QColor(244, 244, 248) if hov else QColor(255, 255, 255))
+            p.drawEllipse(cr)
+            gr = cr.adjusted(cr.width() * 0.29, cr.height() * 0.29, -cr.width() * 0.29, -cr.height() * 0.29)
+            gr.translate(cr.width() * 0.03, 0)
+            p.save()
+            icons.draw_glyph(p, "play", gr, QColor(20, 20, 28))
+            p.restore()
+        elif pm is not None and not pm.isNull():
             p.save()
             p.setClipPath(path)
             src = QRectF(pm.rect())
@@ -789,11 +865,11 @@ class LibraryPage(QWidget):
         head.addWidget(self.b_ref)
         head.addWidget(self.b_close)
         v.addLayout(head)
-        self.h_sub = QLabel("")
+        self.h_sub = ElideLabel("")   # F1-02: siempre una línea (antes pasaba a dos y la lista saltaba)
+        self.h_sub.setProperty("no_i18n", True)   # sus textos ya llegan traducidos con T(); el recorte no se re-traduce
         self.h_sub.setStyleSheet("QLabel { color: rgba(255,255,255,175); font-size: 11px; font-weight: 700; "
                                  "background: transparent; }")
         self.h_sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.h_sub.setWordWrap(True)   # si no cabe en una línea, pasa a dos (no se corta)
         v.addWidget(self.h_sub)
         chips = QHBoxLayout()
         chips.setSpacing(5)
@@ -804,10 +880,11 @@ class LibraryPage(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setStyleSheet(
-                "QPushButton { color: rgba(255,255,255,200); background: rgba(255,255,255,22); border: none; "
-                "border-radius: 13px; padding: 5px 9px; font-size: 11px; font-weight: 800; }"
+                # F1-02: con «border: none» Qt las dibujaba cuadradas; con borde transparente salen en píldora
+                "QPushButton { color: rgba(255,255,255,200); background: rgba(255,255,255,22); "
+                "border: 1px solid transparent; border-radius: 13px; padding: 5px 9px; font-size: 11px; font-weight: 800; }"
                 "QPushButton:hover { background: rgba(255,255,255,40); }"
-                "QPushButton:checked { background: white; color: #111; }")
+                "QPushButton:checked { background: rgba(255,255,255,235); color: #111; }")
             b.clicked.connect(lambda _c, k=key: self.set_tab(k))
             self.chips[key] = b
             chips.addWidget(b)
@@ -1139,20 +1216,24 @@ class LibraryPage(QWidget):
         if not self.files and (self.scanning or self.worker is not None):
             txt = T("Buscando canciones…")
         else:
-            txt = "🌳 " + T(f"{len(self.roots)} carpetas del árbol") + "  ·  " + T(f"{n} canciones cargadas")
+            txt = (T(f"{len(self.roots)} {pick(len(self.roots), 'carpeta', 'carpetas')}") + "  ·  "
+                   + T(f"{n} {pick(n, 'canción', 'canciones')}"))   # F1-02 + F1-07
             if not self.loaded and self.worker is not None:
                 txt += "  ·  " + (T("revisando carpetas…") if self.scanning else T(f"leyendo etiquetas {self.read_pct} %"))
         top = self.stack[-1] if self.stack else None
         if top is not None:
             cnt = getattr(self, "_shown_songs", 0)
-            txt = T(f"{cnt} canciones")
+            txt = T(f"{cnt} {pick(cnt, 'canción', 'canciones')}")
             if top[0] == "folder":
                 subs = len(self.children.get(top[1], ()))
                 if subs:
-                    txt = T(f"{subs} carpetas") + "  ·  " + T(f"{self.fcount.get(top[1], 0)} canciones en total") \
+                    tot = self.fcount.get(top[1], 0)
+                    txt = T(f"{subs} {pick(subs, 'carpeta', 'carpetas')}") + "  ·  " \
+                        + T(f"{tot} {pick(tot, 'canción en total', 'canciones en total')}") \
                         + ("  ·  " + T(f"{cnt} aquí") if cnt else "")
         elif self.tab == "queue":
-            txt = T(f"{getattr(self, '_shown_songs', 0)} canciones") + "  ·  " + T("en el orden en que van a sonar")
+            ns = getattr(self, '_shown_songs', 0)
+            txt = T(f"{ns} {pick(ns, 'canción', 'canciones')}") + "  ·  " + T("en el orden en que van a sonar")
         elif self.tab in ("artists", "genres") and self.files:
             g = getattr(self, "_shown_groups", 0)
             what = {"artists": T(f"{g} artistas"), "genres": T(f"{g} géneros")}[self.tab]
@@ -1493,6 +1574,9 @@ class CompactPlayer(QWidget):
     def track_changed(self):
         self._bg_key = None
         self.wave.set_levels(self.mini.wave.levels)
+        self.wave.set_empty(not self.mini.path)   # F1-23
+        for b in (self.b_prev, self.b_next):
+            b.set_dim(not self.mini.path)
         c = QColor(self.mini.colb)
         self.wave.accent = QColor.fromHslF(max(c.hslHueF(), 0.0), min(1.0, max(c.hslSaturationF(), 0.55)), 0.68)
         self.b_play.glow = QColor(self.mini.col).lighter(150)
@@ -1511,6 +1595,10 @@ class CompactPlayer(QWidget):
 
     def on_pos(self, ms, force=False):
         if not self.isVisible() and not force:
+            return
+        if not self.mini.path:   # F1-23: «Nada sonando»
+            self.t_pos.setText(IDLE_T)
+            self.t_left.setText(IDLE_T)
             return
         pl = self.main.player
         dur = pl.duration() if pl is not None else 0
@@ -1732,6 +1820,7 @@ class MiniPlayer(QWidget):
         self.blur, self._bg, self._bg_key = None, None, None
         self.noise = make_noise()
         self.lrc, self.lrc_idx, self.plain = [], -1, ""
+        self._lyr_w, self._lyr_path, self._lyr_hit = None, None, False   # búsqueda de letra del estado vacío (F1-24)
         self._press, self._moved, self._drag_off = None, False, None
         self.tech_text = ""
         self.top = bool(int(main.cfg.value("mini_top", 0) or 0))
@@ -1924,6 +2013,34 @@ class MiniPlayer(QWidget):
         self.lyr.setStyleSheet("QTextBrowser { background: transparent; color: rgba(255,255,255,175); font-size: 14px; "
                                "border: none; }")
         pv.addWidget(self.lyr, 1)
+        # F1-24: estado vacío centrado (icono + texto + botón «Buscar letra») en lugar de una frase suelta arriba
+        self.lyr_empty = QWidget()
+        ev = QVBoxLayout(self.lyr_empty)
+        ev.setContentsMargins(8, 0, 14, 0)
+        ev.setSpacing(10)
+        ev.addStretch(1)
+        self.lyr_icon = GlyphIcon("mic", 32, 120)
+        ev.addWidget(self.lyr_icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.lyr_msg = QLabel(T("Esta canción no tiene letra."))
+        self.lyr_msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lyr_msg.setWordWrap(True)
+        self.lyr_msg.setStyleSheet("QLabel { color: rgba(255,255,255,200); font-size: 13px; background: transparent; }")
+        ev.addWidget(self.lyr_msg)
+        self.b_find_lyr = QPushButton(T("Buscar letra"))
+        self.b_find_lyr.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.b_find_lyr.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.b_find_lyr.setFixedHeight(30)
+        self.b_find_lyr.setToolTip(T("Buscar la letra de esta canción en internet (LRCLIB, NetEase y lyrics.ovh)"))
+        self.b_find_lyr.setStyleSheet(
+            "QPushButton { color: white; background: rgba(255,255,255,40); border: 1px solid transparent; "
+            "border-radius: 14px; padding: 0 16px; font-size: 12px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(255,255,255,62); }"
+            "QPushButton:pressed { background: rgba(255,255,255,30); }")
+        self.b_find_lyr.clicked.connect(self.find_lyrics)
+        ev.addWidget(self.b_find_lyr, 0, Qt.AlignmentFlag.AlignHCenter)
+        ev.addStretch(1)
+        pv.addWidget(self.lyr_empty, 1)
+        self.lyr_empty.hide()
         self.panel.hide()
 
         self.apply_cover_mode()
@@ -2327,6 +2444,7 @@ class MiniPlayer(QWidget):
             self.set_cover(None)
             self.quality.set("", "", 5)
             self.wave.set_levels([])
+            self.set_idle(True)
             self.update_caption()
             self.sync_all()
             self.update()
@@ -2367,12 +2485,28 @@ class MiniPlayer(QWidget):
         arr = getattr(viz, "data", None)
         lv = envelope(arr) if arr is not None else []
         self.wave.set_levels(lv or placeholder_wave(path))
+        self.set_idle(False)
         self.update_caption()
         self.sync_all()
         self.lib.list.viewport().update()
         self.lib.strip.update_now()
         self.update()
         self.compact.track_changed()
+
+    def set_idle(self, on):
+        """F1-23: sin canción la onda queda plana y tenue, los tiempos en «–:–» y los controles secundarios apagados."""
+        self.wave.set_empty(on)
+        for b in (self.b_shuffle, self.b_prev, self.b_next, self.b_repeat):
+            b.set_dim(on)
+        if on:
+            self.t_pos.setText(IDLE_T)
+            self.t_left.setText(IDLE_T)
+            self.lrc, self.lrc_idx, self.plain = [], -1, ""   # no dejar la letra de la canción anterior
+        elif self.t_pos.text() == IDLE_T:   # vuelve a haber canción: hasta que llegue la duración real
+            self.t_pos.setText("0:00")
+            self.t_left.setText("-0:00")
+        if self.panel.isVisible():
+            self.render_lyrics()
 
     def update_caption(self):
         """«1483 de 3786»: qué número es la canción en la lista que se está recorriendo."""
@@ -2429,8 +2563,84 @@ class MiniPlayer(QWidget):
         elif self.plain:
             self.lyr.setHtml("<div style='text-align:center; line-height:150%'>"
                              + html.escape(self.plain).replace("\n", "<br>") + "</div>")
-        else:
-            self.lyr.setHtml("<p style='text-align:center; margin-top:50px'>" + html.escape(T("Esta canción no tiene letra.")) + "</p>")
+        else:   # F1-24: estado vacío centrado
+            self.lyr.clear()
+            self.lyr.hide()
+            self.lyr_msg.setText(T("Esta canción no tiene letra.") if self.path else T("Nada sonando"))
+            self.b_find_lyr.setVisible(bool(self.path) and hasattr(self.main, "pending"))
+            busy = False
+            try:
+                busy = self._lyr_w is not None and self._lyr_w.isRunning()
+            except RuntimeError:
+                pass
+            self.b_find_lyr.setEnabled(not busy)
+            self.b_find_lyr.setText(T("Buscando letra…") if busy else T("Buscar letra"))
+            self.lyr_empty.show()
+            return
+        self.lyr_empty.hide()
+        self.lyr.show()
+
+    def find_lyrics(self):
+        """«Buscar letra» del estado vacío: busca SOLO la letra de la canción que suena (no la que esté elegida en el
+        editor), sin cuadros de mensaje. Si aparece, queda pendiente en naranja (sin guardar), como la del editor."""
+        path = self.path
+        m = self.main
+        if not path or not hasattr(m, "pending"):
+            return
+        w = getattr(self, "_lyr_w", None)
+        try:
+            if w is not None and w.isRunning():   # ya hay una búsqueda en marcha
+                self.toast(T("Buscando letra…"))
+                return
+        except RuntimeError:
+            pass
+        try:
+            from workers import LrclibWorker
+            val = getattr(m, "val", None)
+            artist = val(path, "artist") if val else ""
+            title = (val(path, "title") if val else "") or os.path.splitext(os.path.basename(path))[0]
+            album = val(path, "album") if val else ""
+            pl = getattr(m, "player", None)
+            secs = int((pl.duration() if pl is not None else 0) or 0) // 1000
+            synced = bool(int(m.cfg.value("prefer_synced", 1) or 0)) if hasattr(m, "cfg") else True
+        except Exception:
+            return
+        w = LrclibWorker([(path, artist, title, album, secs)], synced)
+        w.got.connect(self._lyrics_found)
+        w.finished_all.connect(lambda p=path: self._lyrics_end(p, None))
+        w.failed.connect(lambda _msg, p=path: self._lyrics_end(p, T("No se pudo conectar con los servicios de letras.")))
+        self._lyr_w, self._lyr_path, self._lyr_hit = w, path, False
+        self.b_find_lyr.setEnabled(False)
+        self.b_find_lyr.setText(T("Buscando letra…"))
+        w.start()
+
+    def _lyrics_found(self, path, text):
+        if not text:
+            return
+        self._lyr_hit = True
+        m = self.main
+        try:   # igual que lyrics_got del editor: pendiente (naranja) hasta que se pulse «Guardar»
+            m.pending.setdefault(path, {})["lyrics"] = text
+            m.mark_items()
+            if len(m.cur_paths) == 1 and m.current_path() == path:
+                m.show_current(path, 1)
+            m.update_dirty()
+        except Exception:
+            pass
+        if path != self.path:
+            return
+        self.lrc, self.plain = parse_lyrics(text)
+        self.lrc_idx = -1
+        self.toast(T("Letra encontrada (sin guardar)"))
+        if self.panel.isVisible():
+            self.render_lyrics()
+
+    def _lyrics_end(self, path, err):
+        self.b_find_lyr.setEnabled(True)
+        self.b_find_lyr.setText(T("Buscar letra"))
+        if self._lyr_hit or path != self.path or not self.lyr_empty.isVisible():
+            return
+        self.lyr_msg.setText(err or T("Ningún servicio (LRCLIB, NetEase, lyrics.ovh) tiene la letra de esta canción."))
 
     # ------------------------------------------------------------ biblioteca («Cola»)
     def toggle_library(self):
@@ -2545,6 +2755,8 @@ class MiniPlayer(QWidget):
     def on_pos(self, ms):
         if not self.isVisible():
             return
+        if not self.path:   # F1-23: el reproductor puede quedarse con la posición de la última canción
+            return
         pl = self.main.player
         dur = pl.duration() if pl is not None else 0
         self.wave.set_pos(ms, dur)
@@ -2565,6 +2777,10 @@ class MiniPlayer(QWidget):
                     self.render_lyrics()
 
     def on_dur(self, ms):
+        if not self.path:
+            self.t_pos.setText(IDLE_T)
+            self.t_left.setText(IDLE_T)
+            return
         pl = self.main.player
         pos = pl.position() if pl is not None else 0
         self.wave.set_pos(pos, ms)

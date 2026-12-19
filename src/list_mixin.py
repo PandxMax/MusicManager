@@ -143,9 +143,7 @@ class ListMixin:
         self.btn_back.setEnabled(bool(self.back_stack))
         self.btn_fwd.setEnabled(bool(self.fwd_stack))
         self.btn_up.setEnabled(bool(self.current_dir) and os.path.dirname(self.current_dir) != self.current_dir)
-        self.path_lbl.setText(self.path_lbl.fontMetrics().elidedText(
-            self.current_dir or "", Qt.TextElideMode.ElideMiddle, max(200, self.path_lbl.width())))
-        self.path_lbl.setToolTip(self.current_dir or "")
+        self.path_lbl.setText(self.current_dir or "")   # ElidedLabel: recorta al ancho real y pone el tooltip (F1-09)
 
     def nav_to(self, path):
         self._nav_busy = True
@@ -417,7 +415,7 @@ class ListMixin:
                 it.setData(Qt.ItemDataRole.BackgroundRole, None)
         self.update_dirty()
         n = sum(1 for v in self.pending.values() if v)
-        self.pend_lbl.setText(f"●  {n} archivo(s) con cambios sin guardar · Ctrl+S" if n else "")
+        self.pend_lbl.setText(f"●  {n} {i18n.pick(n, 'archivo', 'archivos')} con cambios sin guardar · Ctrl+S" if n else "")
         self.pend_lbl.setStyleSheet("color: #e67e00; padding-right: 10px; font-weight: 600;")
 
     def on_list_double(self, item):
@@ -536,7 +534,11 @@ class ListMixin:
             total += 1
             if it.isSelected():
                 sel += 1
-        txt = T(f"🎵 {sel} de {total} seleccionadas") if sel else (T(f"🎵 {total} canciones") if total else "")
+        # F1-07: «1 de 5 seleccionada», «1 canción» / «3 canciones» (y en inglés/ruso, que antes no casaba)
+        if sel:
+            txt = "🎵 " + T(f"{sel} de {total} {i18n.pick(sel, 'seleccionada', 'seleccionadas')}")
+        else:
+            txt = ("🎵 " + i18n.plural(total, "canción")) if total else ""
         if txt != self._sel_text:
             self._sel_text = txt
             self._sb_refresh()

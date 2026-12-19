@@ -90,7 +90,8 @@ class ConvertDialog(QDialog):
         self.resize(520, 480)
         self.paths, self.on_done, self.outdir, self.worker = paths, on_done, None, None
         v = QVBoxLayout(self)
-        v.addWidget(QLabel(f"<b>{len(paths)}</b> canción(es) seleccionada(s)"))
+        from i18n import pick   # F1-07
+        v.addWidget(QLabel(f"<b>{len(paths)}</b> {pick(len(paths), 'canción seleccionada', 'canciones seleccionadas')}"))
         f = QFormLayout()
         self.fmt = QComboBox()
         self.fmt.addItems(list(FORMATS))
@@ -111,9 +112,11 @@ class ConvertDialog(QDialog):
         v.addWidget(self.r_other)
         self.bar = QProgressBar()
         self.bar.setRange(0, len(paths))
+        self.bar.hide()   # barra y registro aparecen al pulsar «Convertir» (antes, ~40 % de la ventana vacío)
         v.addWidget(self.bar)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.hide()
         v.addWidget(self.log, 1)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -126,6 +129,8 @@ class ConvertDialog(QDialog):
         row.addWidget(self.close_btn)
         v.addLayout(row)
         self.on_fmt(self.fmt.currentText())
+        self.adjustSize()
+        self.resize(max(520, self.width()), self.height())
 
     def on_fmt(self, name):
         ext, quals, default, cover = FORMATS[name]
@@ -153,6 +158,10 @@ class ConvertDialog(QDialog):
             self.r_same.setChecked(True)
 
     def start(self):
+        self.bar.show()
+        self.log.show()
+        if self.height() < 480:
+            self.resize(self.width(), 480)
         self.go.setEnabled(False)
         self.fmt.setEnabled(False)
         self.q.setEnabled(False)
@@ -169,7 +178,8 @@ class ConvertDialog(QDialog):
         self.bar.setValue(self.done_n)
         self.log.appendPlainText(("✔ " if ok else "✘ ") + f"{name}  →  {msg}")
         if self.done_n >= len(self.paths):
-            self.log.appendPlainText(f"\nListo: {self.ok} de {len(self.paths)} convertida(s).")
+            from i18n import pick, tr   # F1-07 (el registro no pasa por la traducción automática)
+            self.log.appendPlainText(tr(f"\nListo: {self.ok} de {len(self.paths)} {pick(self.ok, 'convertida', 'convertidas')}."))
             self.go.setEnabled(True)
             self.fmt.setEnabled(True)
             self.on_fmt(self.fmt.currentText())

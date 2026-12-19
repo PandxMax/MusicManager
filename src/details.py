@@ -25,6 +25,10 @@ SORTS = [("file", "Nombre de archivo"), ("title", "Título"), ("artist", "Intér
          ("genre", "Género"), ("date", "Año"), ("tracknumber", "Pista"), ("dur", "Duración"), ("bitrate", "Tasa de bits"),
          ("size", "Tamaño"), ("mtime", "Fecha de modificación")]
 ROW_H = 26
+# F1-13: columnas que se ensanchan para llenar el sitio libre (como «Stretch», pero sin bajar nunca del ancho que la
+# usuaria les dio: si no cabe todo, sale la barra horizontal igual que antes). Las de números se ajustan a su contenido.
+FLEX_KEYS = ("file", "title")
+FIT_KEYS = ("date", "tracknumber", "discnumber")
 PATH_ROLE = Qt.ItemDataRole.UserRole
 KIND_ROLE = Qt.ItemDataRole.UserRole.value + 1
 
@@ -213,7 +217,7 @@ class DetailsView(QObject):
         self.header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.header.customContextMenuRequested.connect(self.header_menu)
         self.header.sectionClicked.connect(self.on_click)
-        self.header.sectionResized.connect(lambda *_: self.relayout())
+        self.header.sectionResized.connect(self.on_resized)
         self.header.sectionMoved.connect(lambda *_: self.relayout())
         self.header.hide()
         self.delegate = DetailsDelegate(self)
@@ -242,6 +246,18 @@ class DetailsView(QObject):
                 self.header.restoreState(state)
             except Exception:
                 pass
+        # F1-13: ancho «base» de las columnas que se estiran (lo que la usuaria eligió, sin el relleno)
+        self._fitting, self.flex_base, self.flex_extra = False, {}, {}
+        for i, (k, _t, w, _r) in enumerate(COLUMNS):
+            if k in FLEX_KEYS:
+                try:
+                    w = int(widths[i]) if i < len(widths) and widths[i] else w
+                except ValueError:
+                    pass
+                self.flex_base[i], self.flex_extra[i] = max(40, w), 0
+                self.header.setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
+            elif k in FIT_KEYS:
+                self.header.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
         lst.horizontalScrollBar().valueChanged.connect(self.header.setOffset)
         lst.installEventFilter(self)
         lst.viewport().installEventFilter(self)   # el viewport cambia de tamaño DESPUÉS que la lista
@@ -312,7 +328,42 @@ class DetailsView(QObject):
         h = self.header.sizeHint().height()
         self.header.setGeometry(vp.x(), vp.y() - h, vp.width(), h)
         self.header.raise_()
+        if self.fit_flex():
+            self.relayout()
         self.header.setOffset(self.list.horizontalScrollBar().value())
+
+    def on_resized(self, logical, old, new):
+        if getattr(self, "_fitting", True):   # rellenando (o aún montándose): no es la usuaria
+            return
+        if logical in self.flex_base:
+            # la usuaria arrastró una columna que se estira: su nueva base es lo que dejó menos el relleno de ahora
+            self.flex_base[logical] = max(40, new - self.flex_extra.get(logical, 0))
+            self.flex_extra[logical] = new - self.flex_base[logical]
+        self.relayout()
+
+    def fit_flex(self):
+        """F1-13: reparte el sitio libre entre Nombre de archivo y Título (sin barra horizontal si todo cabe).
+        Devuelve True si cambió algún ancho."""
+        h = self.header
+        idx = [i for i in self.flex_base if not h.isSectionHidden(i)]
+        if not idx or getattr(self, "_fitting", True):
+            return False
+        vw = self.list.viewport().width()
+        others = sum(h.sectionSize(i) for i in range(len(COLUMNS)) if not h.isSectionHidden(i) and i not in idx)
+        extra = max(0, vw - others - sum(self.flex_base[i] for i in idx))
+        changed = False
+        self._fitting = True
+        try:
+            for n, i in enumerate(idx):
+                share = extra // len(idx) + (extra % len(idx) if n == 0 else 0)
+                self.flex_extra[i] = share
+                want = self.flex_base[i] + share
+                if h.sectionSize(i) != want:
+                    h.resizeSection(i, want)
+                    changed = True
+        finally:
+            self._fitting = False
+        return changed
 
     def set_column(self, i, on):
         """Muestra u oculta una columna; si la muestras, la lista se desplaza para que la veas."""
@@ -344,7 +395,8 @@ class DetailsView(QObject):
     def save(self):
         cfg = self.main.cfg
         cfg.setValue("det_hidden", ",".join(k for i, (k, _t, _w, _r) in enumerate(COLUMNS) if self.header.isSectionHidden(i)))
-        cfg.setValue("det_widths", ",".join(str(self.header.sectionSize(i)) for i in range(len(COLUMNS))))
+        base = getattr(self, "flex_base", {})   # F1-13: de las que se estiran se guarda su ancho sin el relleno
+        cfg.setValue("det_widths", ",".join(str(base.get(i, self.header.sectionSize(i))) for i in range(len(COLUMNS))))
         cfg.setValue("det_state", self.header.saveState())
 
     # ------------------------------------------------------------ ordenar
@@ -385,4 +437,7 @@ class DetailsView(QObject):
                 self.header.moveSection(vis, i)
             self.header.resizeSection(i, w)
             self.header.setSectionHidden(i, k in HIDDEN_DEFAULT)
+            if i in getattr(self, "flex_base", {}):
+                self.flex_base[i], self.flex_extra[i] = w, 0
+        self.place()
         self.relayout()

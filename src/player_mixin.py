@@ -119,9 +119,7 @@ class PlayerMixin:
         self.seek = ClickSlider(Qt.Orientation.Horizontal)
         self.time_lbl = QLabel("0:00 / 0:00")
         self.time_lbl.setObjectName("hint")
-        self.btn_mute = QPushButton()
-        self.btn_mute.setIcon(icons.vicon("vol3"))
-        self.btn_mute.setObjectName("tbtn")
+        self.btn_mute = GlyphButton("vol3")   # dibujado como los demás botones: toma el mismo color (y el tinte)
         self.btn_mute.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mute.setToolTip("Silenciar")
         self.btn_mute.installEventFilter(self)
@@ -403,26 +401,24 @@ class PlayerMixin:
         self.tint_player(col)
 
     def tint_player(self, col):
-        """col = color (#rrggbb) para el botón de reproducir, la barra de avance, la onda y el disco; None = el de siempre."""
-        for w in (getattr(self, "player_bar", None), getattr(self, "wide_viz", None)):
-            if w is None:
-                continue
-            if not col:
-                w.setPalette(QPalette())
-                w.setStyleSheet("")
-                continue
-            c = QColor(col)
-            pal = w.palette()
-            for grp in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-                pal.setColor(grp, QPalette.ColorRole.Highlight, c)
-            w.setPalette(pal)
-            hov = c.lighter(125).name()
-            w.setStyleSheet(
-                f"QPushButton#playbtn {{ background: {c.name()}; }} QPushButton#playbtn:hover {{ background: {hov}; }}"
-                f"QSlider::sub-page:horizontal {{ background: {c.name()}; }}"
-                f"QSlider::handle:horizontal {{ border-color: {c.name()}; }}")
-            for ch in w.findChildren(QWidget):
-                ch.update()
+        """col = color (#rrggbb) para el botón de reproducir, la barra de avance, la onda y el disco; None = el de siempre.
+        La paleta de la barra no llegaba a los botones (y su setStyleSheet la devolvía), así que cada botón/onda
+        guarda su propio tinte (set_tint); la hoja de estilo queda solo para la barra de avance."""
+        c = QColor(col) if col else None
+        bar = getattr(self, "player_bar", None)
+        if bar is not None:
+            if c is None:
+                bar.setStyleSheet("")
+            else:
+                bar.setStyleSheet(
+                    f"QSlider::sub-page:horizontal {{ background: {c.name()}; }}"
+                    f"QSlider::handle:horizontal {{ border-color: {c.name()}; }}")
+            for ch in bar.findChildren(QWidget):
+                if hasattr(ch, "set_tint"):
+                    ch.set_tint(c)
+        wv = getattr(self, "wide_viz", None)
+        if wv is not None and hasattr(wv, "set_tint"):
+            wv.set_tint(c)
 
     def toggle_cover_colors(self, on):
         self.cfg.setValue("cover_colors", 1 if on else 0)
@@ -1050,7 +1046,7 @@ class PlayerMixin:
     def update_vol_icon(self):
         v = self.vol.value()
         muted = self.player is not None and self.audio.isMuted()
-        self.btn_mute.setIcon(icons.vicon("vol0" if muted or v == 0 else ("vol1" if v < 34 else "vol2" if v < 67 else "vol3")))
+        self.btn_mute.set_kind("vol0" if muted or v == 0 else ("vol1" if v < 34 else "vol2" if v < 67 else "vol3"))
         self.btn_mute.setToolTip(T("Quitar silencio") if muted else T("Silenciar"))
 
     def on_state(self, st):

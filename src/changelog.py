@@ -1,6 +1,13 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.70', [
+        'Mejoras de diseño (etapa 1 de 3): 4 agentes revisaron cada pantalla, un director de diseño comprobó sus 79 hallazgos y 5 agentes con sus supervisores arreglaron los 26 más visibles.',
+        'Reproductor: la barra de abajo ahora se tiñe entera con el color de la portada (también Play, botones y volumen); sin portada, el disco ya no es una mancha negra en el tema claro. Pestañas de la Cola redondeadas; con «Nada sonando» la onda queda plana y el tiempo en «–:–»; sin letra sale un aviso limpio con «Buscar letra».',
+        'Ventana principal: «1 canción» y no «1 canciones» (también en inglés y ruso); los avisos y la ruta de la carpeta se recortan con «…» y el texto completo sale al pasar el ratón; paneles de Géneros y Letra sin títulos dobles ni barras de más; chips todos iguales; la vista Detalles aprovecha el ancho; el árbol sin iconos dobles.',
+        'Menús y ventanas: la búsqueda se ajusta al ancho para que quepan más menús; el botón de menús ocultos se ve; barras de progreso redondeadas; casillas de «Canciones repetidas» visibles; tablas con títulos alineados; «Unir» vuelve a ser morado; los botones de abajo en el mismo orden en todas las ventanas; borrar en «Repetidas» va en rojo.',
+        'Herramientas: Convertir y YouTube ya no muestran una barra y un registro vacíos antes de empezar; Navidrome, Reparar y Quitar paréntesis sin medio cuadro vacío; «Mejorar portada» marca qué botón usar; la bienvenida con puntos del mismo tamaño.',
+    ]),
     ('2.69', [
         'Revisión completa del programa: 6 agentes buscaron errores, otros 6 los comprobaron, 7 los arreglaron y 7 supervisores revisaron cada arreglo. Lo más importante va abajo.',
         'Tus canciones más seguras: «Unir carpetas» y «Separar por artista» ya nunca sobrescriben una canción (antes «Beatles» y «The Beatles» con el mismo «01.mp3» podían pisarse) y no mezclan artistas con nombres en ruso, japonés o coreano; mover entre discos nunca deja copias a medias.',

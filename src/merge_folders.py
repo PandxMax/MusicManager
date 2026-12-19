@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
                              QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox, QApplication,
                              QAbstractItemView)
 from i18n import tr as T
+from i18n import pick, plural   # F1-07
 from folders_by import safe_move, path_key
 
 AUDIO = {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".wav", ".wma", ".aac", ".aiff", ".aif", ".ape", ".wv"}
@@ -172,6 +173,9 @@ class MergeFoldersDialog(QDialog):
         self.tb = QTableWidget(0, 4)
         self.tb.setHorizontalHeaderLabels([T("Artista"), T("Canciones"), T("Destino"), T("Qué pasará")])
         hh = self.tb.horizontalHeader()
+        hh.setHighlightSections(False)   # F1-06: títulos a la izquierda y sin resaltar; «Canciones» centrada
+        hh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.tb.horizontalHeaderItem(1).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -187,7 +191,7 @@ class MergeFoldersDialog(QDialog):
         bb = QHBoxLayout()
         bb.addStretch(1)
         self.go = QPushButton(T("🔀 Unir"))
-        self.go.setObjectName("primary")
+        self.go.setObjectName("accent")
         self.go.clicked.connect(self.run)
         cancel = QPushButton(T("Cerrar"))
         cancel.clicked.connect(self.close)
@@ -203,6 +207,7 @@ class MergeFoldersDialog(QDialog):
         h.addWidget(lab)
         le = QLineEdit(value)
         le.setReadOnly(True)
+        le.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # solo lectura: no recibe el foco al abrir (sin borde morado); se puede pulsar para copiar
         h.addWidget(le, 1)
         b = QPushButton(T("Elegir…"))
 
@@ -301,7 +306,7 @@ class MergeFoldersDialog(QDialog):
         for r, (a, n, cb) in enumerate(self.rows):
             kind, target = self.choice(cb)
             if kind == "join":
-                txt, joins = T(f"Se une con la carpeta que ya existe ({n} canciones)"), joins + 1
+                txt, joins = T(f"Se une con la carpeta que ya existe ({n} {pick(n, 'canción', 'canciones')})"), joins + 1
             elif kind == "new":
                 txt, news = T("Se crea en ese género"), news + 1
             else:
@@ -330,7 +335,7 @@ class MergeFoldersDialog(QDialog):
             QMessageBox.information(self, self.windowTitle(), T("No hay nada que mover: esas canciones ya están en la biblioteca."))
             return
         if QMessageBox.question(self, self.windowTitle(),
-                                T(f"¿Mover {len(jobs)} archivo(s) de {len(used)} artista(s) a la biblioteca?")
+                                T(f"¿Mover {plural(len(jobs), 'archivo')} de {plural(len(used), 'artista')} a la biblioteca?")
                                 + ("\n\n" + T(f"{len(dups)} ya están allí y se quedarán en la carpeta de artistas.") if dups else "")
                                 ) != QMessageBox.StandardButton.Yes:
             return
@@ -361,7 +366,7 @@ class MergeFoldersDialog(QDialog):
             m.after_fs_change()
         except Exception:
             pass
-        msg = T(f"Listo: {len(moved)} archivo(s) unidos a la biblioteca.")
+        msg = T(f"Listo: {len(moved)} {pick(len(moved), 'archivo unido', 'archivos unidos')} a la biblioteca.")
         if dups:
             msg += "\n" + T(f"{len(dups)} ya estaban y se quedaron en la carpeta de artistas.")
         if errors:

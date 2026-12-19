@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
                              QTableWidget, QTableWidgetItem, QHeaderView, QProgressBar, QMessageBox, QLineEdit,
                              QListWidget, QListWidgetItem, QSplitter, QApplication)
 from i18n import tr as T
+from i18n import pick   # F1-07
 
 BAD_CHARS = r'<>:"/\|?*'
 
@@ -29,15 +30,32 @@ def list_audio(folder, recursive, audio_ext):
     return sorted(f for f in out if os.path.isfile(f))
 
 
-def _table(headers):
+def _table(headers, modes=None, center=()):
+    """modes: un valor por columna — "s" se estira, "c" se ajusta al contenido, un número = ancho inicial que la
+    persona puede cambiar. Sin modes, todas se estiran por igual (como antes)."""
     tb = QTableWidget(0, len(headers))
     tb.setHorizontalHeaderLabels(headers)
+    # F1-06: títulos a la izquierda como el texto y sin resaltar; columnas de números (center) centradas
+    tb.horizontalHeader().setHighlightSections(False)
+    tb.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    for c in center:
+        tb.horizontalHeaderItem(c).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
     tb.verticalHeader().setVisible(False)
     tb.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     tb.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     tb.setAlternatingRowColors(True)
+    tb.setTextElideMode(Qt.TextElideMode.ElideRight)
+    hh = tb.horizontalHeader()
+    RM = QHeaderView.ResizeMode
     for c in range(len(headers)):
-        tb.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch)
+        m = modes[c] if modes and c < len(modes) else "s"
+        if m == "c":
+            hh.setSectionResizeMode(c, RM.ResizeToContents)
+        elif isinstance(m, int):
+            hh.setSectionResizeMode(c, RM.Interactive)
+            tb.setColumnWidth(c, m)
+        else:
+            hh.setSectionResizeMode(c, RM.Stretch)
     return tb
 
 
@@ -79,7 +97,7 @@ class OrganizeDialog(QDialog):
         self.where = QLabel(folder)
         self.where.setObjectName("hint")
         v.addWidget(self.where)
-        self.tb = _table([T("Canción"), T("Ahora en"), T("Irá a")])
+        self.tb = _table([T("Canción"), T("Ahora en"), T("Irá a")], modes=["s", 180, "s"])   # lo importante: canción y destino
         v.addWidget(self.tb, 1)
         self.status = QLabel("")
         self.status.setWordWrap(True)
@@ -196,7 +214,8 @@ class OrganizeDialog(QDialog):
         if not (self.main.current_dir and os.path.isdir(self.main.current_dir)):
             self.main.open_dir(self.folder)
         self.main.reload_all()
-        self.status.setText(T(f"✔ {moved} canción(es) movidas · {removed} carpeta(s) vacías borradas."))
+        self.status.setText("✔ " + T(f"{moved} {pick(moved, 'canción movida', 'canciones movidas')}") + " · "   # F1-07
+                            + T(f"{removed} {pick(removed, 'carpeta vacía borrada', 'carpetas vacías borradas')}") + ".")
         self.preview()
 
 
@@ -250,7 +269,9 @@ class TagsFromNameDialog(QDialog):
         row2.addWidget(self.underscores)
         row2.addStretch(1)
         v.addLayout(row2)
-        self.tb = _table([T("Archivo"), T("Intérprete"), T("Título"), T("Álbum"), T("Pista"), T("Año")])
+        self.tb = _table([T("Archivo"), T("Intérprete"), T("Título"), T("Álbum"), T("Pista"), T("Año")],
+                         modes=["s", 160, "s", 160, 72, 72], center=(4, 5))   # Archivo y Título se estiran; Pista y Año, lo justo
+        # (72 fijo y no «ajustar al contenido»: con miles de filas eso recalcula en cada fila nueva)
         v.addWidget(self.tb, 1)
         self.status = QLabel("")
         v.addWidget(self.status)
@@ -306,7 +327,10 @@ class TagsFromNameDialog(QDialog):
             if d:
                 self.result[p] = d
                 for c, k in enumerate(("artist", "title", "album", "tracknumber", "date"), start=1):
-                    self.tb.setItem(r, c, QTableWidgetItem(d.get(k, "")))
+                    it = QTableWidgetItem(d.get(k, ""))
+                    if c >= 4:   # Pista y Año centrados (F1-06)
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.tb.setItem(r, c, it)
             else:
                 it = QTableWidgetItem(T("(no coincide con el formato)"))
                 it.setForeground(Qt.GlobalColor.gray)
