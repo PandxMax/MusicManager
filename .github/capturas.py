@@ -4041,25 +4041,13 @@ except Exception:
     except Exception:
         pass
 
-# ---------------- modo sencillo
+# ---------------- el «modo sencillo» ya no existe (2.71): ni opción en Ver ni en Ajustes, y todo queda visible
 try:
-    w.load_folder(os.path.join(root, "Synthpop", "Aurora Norte")) if os.path.isdir(os.path.join(root, "Synthpop", "Aurora Norte")) else None
-    wait(600)
-    if w.list.count():
-        w.list.setCurrentRow(0); w.list.item(0).setSelected(True)
-    wait(400)
-    w.act_simple.trigger()
-    wait(600)
-    print("sencillo:", w.simple_mode(), "herramientas visibles:", w.menu_tools.menuAction().isVisible(),
-          "chips:", w.tech_chips.isVisible(), "comentario:", w.field_widgets["comment"][1].isVisible(),
-          "guardar:", w.save_btn.isVisible(), "ia:", w.btn_ai.isVisible(), flush=True)
-    assert w.simple_mode() and not w.menu_tools.menuAction().isVisible() and not w.tech_chips.isVisible()
-    assert w.save_btn.isVisible() and w.inputs["title"].isVisible()
-    shot(w, "17_modo_sencillo")
-    w.act_simple.trigger()
-    wait(400)
-    assert not w.simple_mode() and w.menu_tools.menuAction().isVisible() and w.tech_chips.isVisible()
-    print("sencillo quitado ok", flush=True)
+    names = [x.text() for m_ in w.menuBar().actions() if m_.menu() for x in m_.menu().actions()]
+    assert not any("sencillo" in n.lower() for n in names), ascii(names)
+    assert not hasattr(w, "act_simple") and not hasattr(w, "simple_mode")
+    assert w.menu_tools.menuAction().isVisible() and w.tech_chips.isVisible() and w.btn_ai.isVisible()
+    print("modo sencillo quitado: OK", flush=True)
 except Exception:
     print("FALLO sencillo", ascii(traceback.format_exc()), flush=True)
 w.set_theme("light")

@@ -243,16 +243,12 @@ class AppMixin:
         fold_chk = QCheckBox("Barrita para ocultar y mostrar los metadatos")
         fold_chk.setChecked(self.meta_fold)
         apply_fns.append(lambda: self.set_meta_fold(fold_chk.isChecked()))
-        simple_chk = QCheckBox("Modo sencillo: solo lo básico (oculta herramientas avanzadas, IA y datos técnicos)")
-        simple_chk.setChecked(self.simple_mode())
-        apply_fns.append(lambda: simple_chk.isChecked() != self.simple_mode() and self.set_simple_mode(simple_chk.isChecked()))
         add_page("general", "General", page(
             card("Al abrir y al trabajar",
                  chk("Abrir la última carpeta al iniciar", "open_last", 1),
                  chk("Confirmar antes de eliminar (con papelera)", "confirm_delete", 1),
                  chk("Mostrar la guía rápida cada vez que se inicia", "guide_every", 0)),
-            card("Panel de etiquetas", fold_chk, simple_chk,
-                 note="El modo sencillo también se pone y se quita en Ver → Modo sencillo."),
+            card("Panel de etiquetas", fold_chk),
             card("Árboles de carpetas", r_tn, r_td)))
         # Reproductor (siempre la barra clásica; el modo celular y el modo ventana se abren con sus botones de la barra)
         snap_style = getattr(self, "player_style", "classic")

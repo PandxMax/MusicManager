@@ -1152,3 +1152,9 @@ VERSIÓN 2.70
  - Herramientas: Convertir y YouTube ya no muestran una barra y un registro vacíos antes de empezar;
    Navidrome, Reparar y Quitar paréntesis sin medio cuadro vacío; «Mejorar portada» marca qué botón
    usar; la bienvenida con puntos del mismo tamaño.
+
+VERSIÓN 2.71
+------------
+ - Se quitó el «Modo sencillo» (Ver → Modo sencillo y la casilla de Ajustes): ya no existe en el
+   programa. Si lo tenías activado, al actualizar vuelves a ver todas las herramientas, la IA y los
+   datos técnicos.

@@ -1,6 +1,9 @@
 """Historial de novedades de cada versión (lo más nuevo arriba)."""
 
 CHANGELOG = [
+    ('2.71', [
+        'Se quitó el «Modo sencillo» (Ver → Modo sencillo y la casilla de Ajustes): ya no existe en el programa. Si lo tenías activado, al actualizar vuelves a ver todas las herramientas, la IA y los datos técnicos.',
+    ]),
     ('2.70', [
         'Mejoras de diseño (etapa 1 de 3): 4 agentes revisaron cada pantalla, un director de diseño comprobó sus 79 hallazgos y 5 agentes con sus supervisores arreglaron los 26 más visibles.',
         'Reproductor: la barra de abajo ahora se tiñe entera con el color de la portada (también Play, botones y volumen); sin portada, el disco ya no es una mancha negra en el tema claro. Pestañas de la Cola redondeadas; con «Nada sonando» la onda queda plana y el tiempo en «–:–»; sin letra sale un aviso limpio con «Buscar letra».',

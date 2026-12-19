@@ -364,7 +364,7 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         tb_l.addWidget(chips_w, 1)
         self.tech_chips = chips_w
         sp_c = chips_w.sizePolicy()
-        sp_c.setRetainSizeWhenHidden(True)   # modo sencillo: sin datos técnicos, pero 💾 sigue en su sitio (a la derecha)
+        sp_c.setRetainSizeWhenHidden(True)   # si se ocultan los datos técnicos, 💾 sigue en su sitio (a la derecha)
         chips_w.setSizePolicy(sp_c)
         self.save_btn = QPushButton("💾")
         self.save_btn.setObjectName("accent")
@@ -1051,7 +1051,6 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
             m.addAction("🗑 Eliminar (Supr)", lambda: self.delete_paths(self.selected_all_paths()))
             m.addSeparator()
             tools = m.addMenu(icons.vicon("tools", ctx="menu"), T("Herramientas"))
-            tools.menuAction().setVisible(not self.simple_mode())   # modo sencillo: sin herramientas avanzadas
             for text, fn in (("📊 Espectrograma / calidad" + (" (comparar)" if n > 1 else ""), self.open_spectrum),
                              ("🎚 Ajustes de la canción…", self.open_fx),
                              ("🔄 Convertir formato…", self.convert_selected),
@@ -1427,12 +1426,6 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         self.act_cc.setChecked(bool(int(self.cfg.value("cover_colors", 1) or 0)))
         v.addAction(self.act_cc)
         v.addSeparator()
-        self.act_simple = self.act("🌱 Modo sencillo", self.set_simple_mode,
-                                   "Deja solo lo básico (editar, portada, letra, guardar y escuchar) y oculta las herramientas avanzadas",
-                                   True)
-        self.act_simple.setChecked(self.simple_mode())
-        v.addAction(self.act_simple)
-        v.addSeparator()
         v.addAction(self.act("🔄 Recargar carpetas", self.reload_all))
         v.addAction(self.act("🧹 Volver a leer todas las canciones", self.rebuild_index,
                              "Vacía el índice de la biblioteca y las miniaturas guardadas, y las vuelve a leer de los archivos"))
@@ -1540,7 +1533,8 @@ class Main(TreeMixin, FilesMixin, ListMixin, PlayerMixin, EditMixin, AIMixin, To
         if ext is not None:
             ext.setIcon(icons.vicon("more"))
             ext.setToolTip("Más menús")
-        self.apply_field_visibility()   # aplica también el modo sencillo (necesita los menús ya creados)
+        self.cfg.remove("simple_mode")   # el «modo sencillo» se quitó en la 2.71: que nadie se quede con lo avanzado oculto
+        self.apply_field_visibility()
         i18n.set_lang(str(self.cfg.value("lang", "es")))
         self.set_view_mode(str(self.cfg.value("view_mode", "icons") or "icons"), save=False)
         i18n.retranslate(self)
